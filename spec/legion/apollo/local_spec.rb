@@ -36,10 +36,86 @@ RSpec.describe Legion::Apollo::Local do
         )
       end
 
+      it 'merges standalone defaults without replacing an explicit limit' do
+        Legion::Settings.reset!
+        Legion::Settings.load
+        Legion::Settings.merge_settings(:apollo, { local: { default_limit: 2 } })
+        described_class.start
+
+        expect(described_class.started?).to be(true)
+        expect(Legion::Settings[:apollo][:local]).to include(default_limit: 2, retention_years: 5)
+      end
+
       it 'shuts down cleanly' do
         described_class.start
         described_class.shutdown
         expect(described_class.started?).to be false
+      end
+
+      it 'propagates registration mistakes through both startup layers and leaves the client stopped' do
+        [ArgumentError, NoMethodError, FrozenError].each do |type|
+          allow(Legion::Data::Local).to receive(:register_migrations).and_raise(type, 'invalid migration')
+          expect { Legion::Apollo.start }.to raise_error(type, 'invalid migration')
+          expect(described_class.started?).to be(false)
+          expect(Legion::Apollo.started?).to be(false)
+          expect(Legion::Apollo.data_available?).to be(false)
+        end
+      end
+
+      it 'propagates an argument error wrapped by the SQLite adapter' do
+        error = Sequel::DatabaseError.new('migration failed')
+        error.wrapped_exception = ArgumentError.new('invalid migration')
+        allow(Legion::Data::Local).to receive(:register_migrations).and_raise(error)
+        expect { Legion::Apollo.start }.to raise_error(Sequel::DatabaseError) do |failure|
+          expect(failure.wrapped_exception).to be_a(ArgumentError)
+        end
+        expect(described_class.started?).to be(false)
+        expect(Legion::Apollo.started?).to be(false)
+      end
+
+      it 'keeps the global client available when local migration storage is offline' do
+        allow(Legion::Data::Local).to receive(:register_migrations).and_raise(IOError, 'private location')
+        expect(described_class).to receive(:handle_exception) do |error, level:, operation:, **|
+          expect(level).to eq(:error)
+          expect(operation).to eq('apollo.local.start')
+          expect(Marshal.dump(error)).not_to include('private location')
+        end
+        Legion::Apollo.start
+        expect(Legion::Apollo.started?).to be(true)
+        expect(described_class.started?).to be(false)
+      end
+
+      it 'handles runtime startup failures and permits a subsequent clean start' do
+        allow(described_class).to receive(:start).and_raise(RuntimeError, 'local service unavailable')
+        expect(Legion::Apollo).to receive(:handle_exception).with(
+          instance_of(Legion::Apollo::Helpers::GaiaState::PrivateError), level: :error, operation: 'apollo.start'
+        ).and_return(true)
+        expect(Legion::Apollo.start).to be_falsey
+        expect(Legion::Apollo.started?).to be(false)
+        allow(described_class).to receive(:start).and_call_original
+        Legion::Apollo.start
+        expect(Legion::Apollo.started?).to be(true)
+      end
+
+      it 'clears readiness on shutdown and propagates a frozen-object error' do
+        Legion::Apollo.start
+        allow(described_class).to receive(:shutdown).and_raise(FrozenError, 'frozen client')
+        expect { Legion::Apollo.shutdown }.to raise_error(FrozenError, 'frozen client')
+        expect(Legion::Apollo.started?).to be(false)
+      ensure
+        described_class.reset!
+      end
+
+      it 'reports shutdown I/O failures and still clears readiness' do
+        Legion::Apollo.start
+        allow(described_class).to receive(:shutdown).and_raise(IOError, 'storage offline')
+        expect(Legion::Apollo).to receive(:handle_exception).with(
+          instance_of(Legion::Apollo::Helpers::GaiaState::PrivateError), level: :warn, operation: 'apollo.shutdown'
+        )
+        Legion::Apollo.shutdown
+        expect(Legion::Apollo.started?).to be(false)
+      ensure
+        described_class.reset!
       end
     end
 
@@ -80,10 +156,47 @@ RSpec.describe Legion::Apollo::Local do
 
     after { described_class.reset! }
 
+    it 'accepts a host that loads the optional LLM namespace without its embedding provider' do
+      stub_const('Legion::LLM', Module.new)
+      expect(described_class.ingest(content: 'provider optional')).to include(success: true)
+      expect(db[:local_knowledge].first).to include(embedding: nil, embedded_at: nil)
+    end
+
+    it 'retains unembedded writes and text matches on operational provider failures' do
+      stub_const('Legion::LLM', Module.new)
+      stub_const('Legion::LLM::LLMError', Class.new(StandardError))
+      allow(Legion::LLM).to receive(:can_embed?).and_return(true)
+      expect(described_class).to receive(:handle_exception).exactly(6).times do |error, level:, operation:, **|
+        expect(level).to eq(:warn)
+        expect(operation).to eq('apollo.local.generate_embedding')
+        expect(Marshal.dump(error)).not_to include('private provider details')
+      end
+      [IOError, RuntimeError, Legion::LLM::LLMError].each_with_index do |type, index|
+        allow(Legion::LLM).to receive(:embed).and_raise(type, 'private provider details')
+        text = "evidence#{index}"
+        result = described_class.ingest(content: text)
+        expect(result).to include(success: true)
+        expect(db[:local_knowledge].where(id: result[:id]).first).to include(embedding: nil, embedded_at: nil)
+        expect(described_class.query(text: text)[:results]).to contain_exactly(include(id: result[:id]))
+      end
+    end
+
+    it 'does not silently drop embedding and reranking contract errors' do
+      described_class.ingest(content: 'existing evidence')
+      stub_const('Legion::LLM', Module.new)
+      allow(Legion::LLM).to receive(:can_embed?).and_return(true)
+      [ArgumentError, NoMethodError, TypeError, FrozenError].each do |type|
+        allow(Legion::LLM).to receive(:embed).and_raise(type, 'provider contract')
+        expect { described_class.ingest(content: 'fixture') }.to raise_error(type, 'provider contract')
+        expect { described_class.query(text: 'existing') }.to raise_error(type, 'provider contract')
+      end
+      expect(db[:local_knowledge].count).to eq(1)
+    end
+
     it 'inserts a new entry when no matching tags exist' do
       result = described_class.upsert(
         content:        'initial state',
-        tags:           %w[social_graph reputation agent-123],
+        tags:           %w[service_graph health agent-123],
         source_channel: 'gaia',
         confidence:     0.9
       )
@@ -94,25 +207,25 @@ RSpec.describe Legion::Apollo::Local do
     it 'updates existing entry when matching tags found' do
       described_class.upsert(
         content:        'initial state',
-        tags:           %w[social_graph reputation agent-123],
+        tags:           %w[service_graph health agent-123],
         source_channel: 'gaia'
       )
       result = described_class.upsert(
         content:        'updated state',
-        tags:           %w[social_graph reputation agent-123],
+        tags:           %w[service_graph health agent-123],
         source_channel: 'gaia'
       )
       expect(result[:success]).to be true
       expect(result[:mode]).to eq(:updated)
 
-      query_result = described_class.query(text: 'updated state', tags: %w[social_graph reputation agent-123])
+      query_result = described_class.query(text: 'updated state', tags: %w[service_graph health agent-123])
       expect(query_result[:results].size).to eq(1)
       expect(query_result[:results].first[:content]).to eq('updated state')
     end
 
     it 'matches tags exactly — different tags create new entry' do
-      described_class.upsert(content: 'A', tags: %w[social_graph reputation agent-123])
-      described_class.upsert(content: 'B', tags: %w[social_graph reputation agent-456])
+      described_class.upsert(content: 'A', tags: %w[service_graph health agent-123])
+      described_class.upsert(content: 'B', tags: %w[service_graph health agent-456])
 
       result_a = described_class.query(text: '', tags: %w[agent-123])
       result_b = described_class.query(text: '', tags: %w[agent-456])
@@ -143,7 +256,7 @@ RSpec.describe Legion::Apollo::Local do
     end
 
     it 'refreshes expires_at and embedding metadata when updating an expired row' do
-      tags = %w[social_graph reputation agent-123]
+      tags = %w[service_graph health agent-123]
       create_result = described_class.upsert(content: 'initial state', tags: tags, source_channel: 'gaia')
       row_id = create_result[:id]
       expired_at = (Time.now.utc - 3600).strftime('%Y-%m-%dT%H:%M:%S.%LZ')
@@ -206,11 +319,11 @@ RSpec.describe Legion::Apollo::Local do
     end
 
     it 'rolls back the base row update when FTS rebuild fails' do
-      tags = %w[social_graph reputation agent-123]
+      tags = %w[service_graph health agent-123]
       create_result = described_class.upsert(content: 'initial state', tags: tags, source_channel: 'gaia')
       row_id = create_result[:id]
 
-      allow(described_class).to receive(:sync_fts!).and_raise(StandardError, 'fts rebuild failure')
+      allow(described_class).to receive(:sync_fts!).and_raise(Sequel::DatabaseError, 'fts rebuild failure')
 
       result = described_class.upsert(content: 'updated state', tags: tags, source_channel: 'gaia')
 

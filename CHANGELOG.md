@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.5.15] - 2026-12-18
+
+### Added
+- Add an in-process approval for one bounded document revision and one verified agent, owner and project scope. No file lookup, indexing, model call, transport or database write is performed.
+
+### Changed
+- Preserve only the operation, error class and local handler location when reporting private failures. Exclude parser data, driver exceptions and nested causes from queued diagnostics.
+- Use `Legion::Apollo::Local.write_entry` for exact-tag writes. Existing callers can continue using `Legion::Apollo::Local.upsert`. The four Apollo message publishers take `payload:` as a keyword.
+- Propagate programming errors, including frozen-object errors, in local, broker and co-located operations.
+- Clear lifecycle state after failed starts and shutdowns. Keep unembedded local writes and keyword search available when the optional provider encounters an operational failure.
+- Block wrapped private evidence before routing and merge local defaults when starting the store independently.
+
+## [0.5.14] - 2026-12-18
+
+### Fixed
+- Exclude GAIA relationship and lifecycle snapshots from general retrieval, public ingestion, publication, embedding, and promotion. Allow promotion only for global knowledge.
+- Restore private snapshots through a local, agent-scoped tag lookup. Preserve all scope tags and distinguish identical content belonging to different partitions.
+
 ## [0.5.13] - 2026-10-29
 
 ### Fixed

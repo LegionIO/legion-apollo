@@ -2,7 +2,7 @@
 
 Apollo is the LegionIO knowledge client. It gives extensions one API for writing, retrieving, and merging knowledge across the global Apollo service and the node-local SQLite store.
 
-**Version**: 0.5.13
+**Version**: 0.5.15
 
 `legion-apollo` provides `query`, `ingest`, and `retrieve` with smart routing: co-located `lex-apollo`, RabbitMQ transport, node-local SQLite, or graceful failure. `Apollo::Local` mirrors the same public API for offline and low-latency retrieval without requiring remote infrastructure.
 
@@ -69,6 +69,33 @@ Local graph operations return `{ success: false, error: ... }` when the optional
 `Local.upsert` honors explicit `raw_content`, `valid_from`, and `valid_to` updates. Omitted validity bounds and distinct verbatim sources are preserved; derived raw content follows the updated indexed content. Explicit nil validity bounds clear the corresponding restriction.
 
 Public `query`/`retrieve` calls with `tier: :l0` or `tier: :l1` retain the local `summary` and expose it as `content` in both `scope: :local` and `scope: :all` results.
+
+### GAIA tracker storage
+
+GAIA uses `Legion::Apollo::Local.write_entry` with `source_channel: 'gaia'` and private or local access for its legacy tracker snapshots. Apollo excludes these records from general searches, tag browsing, version history, source links, embeddings, and promotion. Local promotion accepts only global knowledge. Public and broker writes to reserved GAIA tag families are rejected.
+
+The privacy check also examines nested hashes and arrays in requests, including
+reference matches and message content blocks. It rejects cyclic requests and
+structures nested more than 100 levels deep. It cannot identify private text
+after a caller strips the markers or converts an evidence payload to plain text.
+
+GAIA restores its own records with the in-process `Legion::Apollo::Local.gaia_entries(tags:)` method. Supply the tracker family, one agent tag (`a:` followed by the first 62 lowercase hexadecimal digits of the agent ID's SHA-256 digest), and the owner tag when reading a single owner. The method requires every supplied tag and includes expired lifecycle records so a knowledge retention window cannot remove a revocation barrier. It has no HTTP or transport endpoint.
+
+Legacy snapshots still occupy the SQLite knowledge table and its transactional FTS index. Database access and backups require the same protection as the records themselves. This release does not remove previously shared data.
+
+### Operator-approved reference documents
+
+`Legion::Apollo::Local.approve_reference(scope:, content:, sha256:, approved:)`
+accepts explicit approval of up to 256 KiB of UTF-8 text. The trusted host
+supplies the lowercase SHA-256 digest of the exact content and a separate
+SHA-256 scope binding the active agent, verified human and project.
+A mismatch returns `nil`. The result is a frozen in-process reference.
+Its `read(scope:)` method returns the approved bytes only in the same scope.
+
+The host retains and revokes these references. They are never registered as
+searchable knowledge and have no HTTP or broker endpoint. Give a reference
+only to trusted in-process consumers. Plain Ruby code with process access
+can already read the application's memory.
 
 ## Configuration
 

@@ -207,7 +207,7 @@ RSpec.describe 'Apollo::Local ingest' do
   end
 
   it 'rolls back the base row when FTS sync fails' do
-    allow(Legion::Apollo::Local).to receive(:sync_fts!).and_raise(StandardError, 'fts failure')
+    allow(Legion::Apollo::Local).to receive(:sync_fts!).and_raise(Sequel::DatabaseError, 'fts failure')
 
     result = Legion::Apollo::Local.ingest(content: 'broken fts write', tags: %w[test])
 

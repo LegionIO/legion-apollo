@@ -9,7 +9,7 @@ RSpec.describe Legion::Apollo::Local do
       before { allow(described_class).to receive(:started?).and_return(false) }
 
       it 'returns error' do
-        result = described_class.query_by_tags(tags: %w[bond calibration])
+        result = described_class.query_by_tags(tags: %w[sensor calibration])
         expect(result[:success]).to be false
         expect(result[:error]).to eq(:not_started)
       end
@@ -45,7 +45,7 @@ RSpec.describe Legion::Apollo::Local do
         db[:local_knowledge].insert(
           content:      'matching row one',
           content_hash: 'hash-match-1',
-          tags:         '["bond","calibration","weights"]',
+          tags:         '["sensor","calibration","weights"]',
           confidence:   0.8,
           expires_at:   expires_at,
           created_at:   now,
@@ -54,7 +54,7 @@ RSpec.describe Legion::Apollo::Local do
         db[:local_knowledge].insert(
           content:      'matching row two',
           content_hash: 'hash-match-2',
-          tags:         '["bond","calibration","second"]',
+          tags:         '["sensor","calibration","second"]',
           confidence:   0.7,
           expires_at:   expires_at,
           created_at:   now,
@@ -63,38 +63,38 @@ RSpec.describe Legion::Apollo::Local do
       end
 
       it 'filters by tag intersection' do
-        result = described_class.query_by_tags(tags: %w[bond calibration])
+        result = described_class.query_by_tags(tags: %w[sensor calibration])
         expect(result[:success]).to be true
         expect(result[:results].size).to eq(2)
       end
 
       it 'excludes entries missing requested tags' do
-        result = described_class.query_by_tags(tags: %w[bond calibration nonexistent])
+        result = described_class.query_by_tags(tags: %w[sensor calibration nonexistent])
         expect(result[:success]).to be true
         expect(result[:results]).to be_empty
       end
 
       it 'applies limit after filtering matching tags' do
-        result = described_class.query_by_tags(tags: %w[bond calibration], limit: 1)
+        result = described_class.query_by_tags(tags: %w[sensor calibration], limit: 1)
 
         expect(result[:success]).to be true
         expect(result[:results].size).to eq(1)
-        parsed_tags = Legion::JSON.parse(result[:results].first[:tags])
-        expect(parsed_tags).to include('bond', 'calibration')
+        parsed_tags = Legion::JSON.load(result[:results].first[:tags])
+        expect(parsed_tags).to include('sensor', 'calibration')
       end
 
       it 'falls back to Ruby filtering for SQL compatibility errors while the DB is usable' do
         allow(db).to receive(:[]).and_raise(Sequel::DatabaseError, 'json_each unavailable')
         allow(described_class).to receive(:query_by_tags_via_ruby).and_return([{ content: 'fallback row' }])
 
-        result = described_class.query_by_tags(tags: %w[bond calibration])
+        result = described_class.query_by_tags(tags: %w[sensor calibration])
 
         expect(result[:success]).to be true
         expect(result[:results]).to eq([{ content: 'fallback row' }])
         expect(described_class).to have_received(:query_by_tags_via_ruby).with(
-          db,
-          tags:  %w[bond calibration],
-          limit: 50
+          connection: db,
+          tags:       %w[sensor calibration],
+          limit:      50
         )
       end
     end
@@ -114,7 +114,7 @@ RSpec.describe Legion::Apollo::Local do
         expect(described_class).not_to receive(:query_by_tags_via_sql)
         expect(described_class).not_to receive(:query_by_tags_via_ruby)
 
-        result = described_class.query_by_tags(tags: %w[bond calibration])
+        result = described_class.query_by_tags(tags: %w[sensor calibration])
 
         expect(result[:success]).to be false
         expect(result[:error]).to eq(:not_started)
@@ -139,7 +139,7 @@ RSpec.describe Legion::Apollo::Local do
         expect(described_class).not_to receive(:query_by_tags_via_sql)
         expect(described_class).not_to receive(:query_by_tags_via_ruby)
 
-        result = described_class.query_by_tags(tags: %w[bond calibration])
+        result = described_class.query_by_tags(tags: %w[sensor calibration])
 
         expect(result[:success]).to be false
         expect(result[:error]).to eq(:not_started)
@@ -164,7 +164,7 @@ RSpec.describe Legion::Apollo::Local do
       it 'does not fall back to Ruby filtering' do
         expect(described_class).not_to receive(:query_by_tags_via_ruby)
 
-        result = described_class.query_by_tags(tags: %w[bond calibration])
+        result = described_class.query_by_tags(tags: %w[sensor calibration])
 
         expect(result[:success]).to be false
         expect(result[:error]).to eq('closed')
@@ -177,7 +177,7 @@ RSpec.describe Legion::Apollo::Local do
       before { allow(described_class).to receive(:started?).and_return(false) }
 
       it 'returns error' do
-        result = described_class.promote_to_global(tags: %w[bond])
+        result = described_class.promote_to_global(tags: %w[sensor])
         expect(result[:success]).to be false
         expect(result[:error]).to eq(:not_started)
       end
@@ -192,12 +192,13 @@ RSpec.describe Legion::Apollo::Local do
                                                                        success: true,
                                                                        results: [
                                                                          {
-                                                                           content:     'test data',
-                                                                           tags:        '["bond","attachment"]',
-                                                                           confidence:  0.8,
-                                                                           raw_content: 'raw test data',
-                                                                           valid_from:  '2026-04-01T00:00:00.000Z',
-                                                                           valid_to:    '2026-04-30T23:59:59.000Z'
+                                                                           content:      'test data',
+                                                                           access_scope: 'global',
+                                                                           tags:         '["sensor","reading"]',
+                                                                           confidence:   0.8,
+                                                                           raw_content:  'raw test data',
+                                                                           valid_from:   '2026-04-01T00:00:00.000Z',
+                                                                           valid_to:     '2026-04-30T23:59:59.000Z'
                                                                          }
                                                                        ]
                                                                      })
@@ -205,18 +206,15 @@ RSpec.describe Legion::Apollo::Local do
       end
 
       it 'promotes entries above confidence threshold' do
-        result = described_class.promote_to_global(tags: %w[bond attachment], min_confidence: 0.6)
+        result = described_class.promote_to_global(tags: %w[sensor reading], min_confidence: 0.6)
         expect(result[:success]).to be true
         expect(result[:promoted]).to eq(1)
       end
 
       it 'skips entries below confidence threshold' do
-        allow(described_class).to receive(:query_by_tags).and_return({
-                                                                       success: true,
-                                                                       results: [{ content: 'low', tags: '["bond"]',
-confidence: 0.3 }]
-                                                                     })
-        result = described_class.promote_to_global(tags: %w[bond], min_confidence: 0.6)
+        weak = { content: 'low', tags: '["sensor"]', access_scope: 'global', confidence: 0.3 }
+        allow(described_class).to receive(:query_by_tags).and_return(success: true, results: [weak])
+        result = described_class.promote_to_global(tags: %w[sensor], min_confidence: 0.6)
         expect(result[:promoted]).to eq(0)
       end
 
@@ -226,7 +224,7 @@ confidence: 0.3 }]
                                                           source_channel: 'local_promotion',
                                                           scope:          :global
                                                         ))
-        described_class.promote_to_global(tags: %w[bond attachment])
+        described_class.promote_to_global(tags: %w[sensor reading])
       end
 
       it 'preserves raw content and temporal windows when promoting' do
@@ -236,7 +234,7 @@ confidence: 0.3 }]
                                                           valid_to:    '2026-04-30T23:59:59.000Z'
                                                         ))
 
-        described_class.promote_to_global(tags: %w[bond attachment])
+        described_class.promote_to_global(tags: %w[sensor reading])
       end
     end
 
@@ -248,7 +246,7 @@ confidence: 0.3 }]
       end
 
       it 'propagates the availability failure instead of reporting zero promoted' do
-        result = described_class.promote_to_global(tags: %w[bond])
+        result = described_class.promote_to_global(tags: %w[sensor])
 
         expect(result[:success]).to be false
         expect(result[:error]).to eq(:not_started)

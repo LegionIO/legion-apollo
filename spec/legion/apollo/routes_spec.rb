@@ -87,6 +87,17 @@ RSpec.describe Legion::Apollo::Routes do
 
   after { ApolloRoutesSpecSupport::FakeApp.reset! }
 
+  it 'rejects reserved state on reads and writes before tag truncation or client delegation' do
+    expect(Legion::Apollo).not_to receive(:ingest)
+    expect(Legion::Apollo).not_to receive(:query)
+    tags = Array.new(21) { |index| "tag#{index}" } + ['gaia_lifecycle']
+    %w[query ingest].each do |action|
+      result = call_route(:post, "/api/apollo/#{action}",
+                          body: { content: 'fixture', query: 'fixture', source_channel: 'gaia', tags: tags })
+      expect(result).to include(status: 403, body: include(error: 'private_gaia_state'))
+    end
+  end
+
   describe 'POST /api/apollo/query' do
     it 'delegates to Legion::Apollo.query and returns 200 on success' do
       allow(Legion::Apollo).to receive(:query).and_return({ success: true, entries: [], count: 0 })
@@ -169,49 +180,55 @@ RSpec.describe Legion::Apollo::Routes do
       )
     end
 
+    it 'returns 403 for private state from either the local client or service' do
+      [:private_gaia_state, 'private_gaia_state'].each do |error|
+        expect(context.apollo_status_code(result: { success: false, error: error })).to eq(403)
+      end
+    end
+
     it 'returns 503 for :no_path_available' do
       result = { success: false, error: :no_path_available }
-      expect(context.send(:apollo_status_code, result)).to eq(503)
+      expect(context.send(:apollo_status_code, result: result)).to eq(503)
     end
 
     it 'returns 503 for :not_started' do
       result = { success: false, error: :not_started }
-      expect(context.send(:apollo_status_code, result)).to eq(503)
+      expect(context.send(:apollo_status_code, result: result)).to eq(503)
     end
 
     it 'returns 503 for :local_not_started' do
       result = { success: false, error: :local_not_started }
-      expect(context.send(:apollo_status_code, result)).to eq(503)
+      expect(context.send(:apollo_status_code, result: result)).to eq(503)
     end
 
     it 'returns 503 for :upstream_query_failed' do
       result = { success: false, error: :upstream_query_failed }
-      expect(context.send(:apollo_status_code, result)).to eq(503)
+      expect(context.send(:apollo_status_code, result: result)).to eq(503)
     end
 
     it 'returns 503 for :backend_query_failed' do
       result = { success: false, error: :backend_query_failed, detail: 'pgvector syntax error' }
-      expect(context.send(:apollo_status_code, result)).to eq(503)
+      expect(context.send(:apollo_status_code, result: result)).to eq(503)
     end
 
     it 'returns 500 for string error messages (unexpected server failures)' do
       result = { success: false, error: 'unexpected runtime error' }
-      expect(context.send(:apollo_status_code, result)).to eq(500)
+      expect(context.send(:apollo_status_code, result: result)).to eq(500)
     end
 
     it 'returns 200 for success' do
       result = { success: true, entries: [] }
-      expect(context.send(:apollo_status_code, result)).to eq(200)
+      expect(context.send(:apollo_status_code, result: result)).to eq(200)
     end
 
     it 'returns 202 for async mode' do
       result = { success: true, mode: :async }
-      expect(context.send(:apollo_status_code, result)).to eq(202)
+      expect(context.send(:apollo_status_code, result: result)).to eq(202)
     end
 
     it 'returns custom success_status' do
       result = { success: true }
-      expect(context.send(:apollo_status_code, result, success_status: 201)).to eq(201)
+      expect(context.send(:apollo_status_code, result: result, success_status: 201)).to eq(201)
     end
   end
 
