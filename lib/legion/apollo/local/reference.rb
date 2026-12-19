@@ -51,8 +51,10 @@ module Legion
 
           # A standalone approval can precede Apollo and settings startup. Reading
           # settings before a loader exists would start configuration and DNS discovery.
-          apollo = Legion::Settings[:apollo] if Legion::Settings.loader
-          local = apollo[:local] if apollo
+          return true unless Legion::Settings.loader
+
+          apollo = Legion::Settings[:apollo]
+          local = apollo && apollo[:local]
           return true unless local&.key?(:reference_max_bytes)
 
           limit = local[:reference_max_bytes]
