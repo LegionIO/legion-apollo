@@ -92,6 +92,12 @@ SHA-256 scope binding the active agent, verified human and project.
 A mismatch returns `nil`. The result is a frozen in-process reference.
 Its `read(scope:)` method returns the approved bytes only in the same scope.
 
+Set `apollo.local.reference_max_bytes` to lower the limit for new approvals.
+The limit counts UTF-8 bytes and cannot exceed 262,144 bytes. A nonpositive
+or malformed limit rejects new approvals. Existing grants remain valid until
+the host revokes them. Standalone approval works without starting Apollo or
+loading settings and always enforces the fixed 256 KiB ceiling.
+
 The host retains and revokes these references. They are never registered as
 searchable knowledge and have no HTTP or broker endpoint. Give a reference
 only to trusted in-process consumers. Plain Ruby code with process access
@@ -106,16 +112,33 @@ can already read the application's memory.
     "default_limit": 5,
     "min_confidence": 0.3,
     "max_tags": 20,
+    "versioning": {
+      "max_chain_depth": 50
+    },
     "local": {
       "enabled": true,
       "retention_years": 5,
       "default_limit": 5,
+      "tag_query_limit": 50,
+      "promotion_min_confidence": 0.6,
+      "reference_max_bytes": 262144,
       "min_confidence": 0.3,
       "fts_candidate_multiplier": 3
     }
   }
 }
 ```
+
+`Legion::Apollo.retrieve` uses the same `apollo.default_limit` as
+`Legion::Apollo.query` for every scope. Calls directly to `Legion::Apollo::Local`
+use `apollo.local.default_limit` for text queries and retrieval. An explicit
+`limit:` takes precedence.
+
+| Local operation | Setting | Effect |
+| --- | --- | --- |
+| `query_by_tags` | `apollo.local.tag_query_limit` | Nonnegative number of visible matching rows. Pass `limit: nil` explicitly for all matches. GAIA recovery reads all relevant lifecycle records independently. |
+| `promote_to_global` | `apollo.local.promotion_min_confidence` | Minimum confidence for globally shareable rows in a tag query. Override with `min_confidence:`. |
+| `version_chain` | `apollo.versioning.max_chain_depth` | Number of revisions to read, including the starting revision. Override with `max_depth:`. Historical queries retain their own filters. |
 
 ## License
 

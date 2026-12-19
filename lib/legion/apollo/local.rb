@@ -136,7 +136,7 @@ module Legion
           { success: false, error: e.message }
         end
 
-        def retrieve(text:, limit: 5, **)
+        def retrieve(text:, limit: nil, **)
           query(text: text, limit: limit, **)
         end
 
@@ -150,18 +150,22 @@ module Legion
           end
         end
 
-        def query_by_tags(tags:, limit: 50, **) # rubocop:disable Metrics/MethodLength
+        # An explicit nil requests every visible match. Only an omitted limit uses the setting.
+        def query_by_tags(tags:, limit: :default, **) # rubocop:disable Metrics/MethodLength
           connection = local_db_connection
           return { success: false, error: :not_started } unless local_db_usable?(connection)
           if Legion::Apollo::Helpers::GaiaState.reserved_tags?(tags: tags)
             return { success: true, results: [], count: 0 }
           end
 
+          if limit == :default
+            limit = Legion::Settings[:apollo][:local][:tag_query_limit]
+            raise ArgumentError, 'invalid apollo.local.tag_query_limit' unless limit.is_a?(Integer) && limit >= 0
+          end
+
           tags = normalize_tags_input(tags)
           results = query_by_tags_via_sql(connection: connection, tags: tags, limit: limit)
-
-          log.info { "Legion::Apollo::Local query_by_tags completed tag_count=#{tags.size} count=#{results.size}" }
-          { success: true, results: results, count: results.size }
+          tag_query_result(tags: tags, results: results)
         rescue Sequel::Error => e
           handle_exception(
             e,
@@ -191,9 +195,10 @@ module Legion
           gaia_storage_error
         end
 
-        def promote_to_global(tags:, min_confidence: 0.6, **) # rubocop:disable Metrics/MethodLength,Metrics/AbcSize,Metrics/CyclomaticComplexity,Metrics/PerceivedComplexity
+        def promote_to_global(tags:, min_confidence: nil, **) # rubocop:disable Metrics/MethodLength,Metrics/AbcSize,Metrics/CyclomaticComplexity,Metrics/PerceivedComplexity
           return { success: false, error: :not_started } unless local_db_usable?(local_db_connection)
 
+          min_confidence ||= Legion::Settings[:apollo][:local][:promotion_min_confidence]
           tags = Array(tags)
           entries = query_by_tags(tags: tags)
           return entries unless entries[:success]
@@ -243,25 +248,11 @@ module Legion
           { success: false, error: e.message }
         end
 
-        def version_chain(entry_id:, max_depth: 50, **) # rubocop:disable Metrics/MethodLength
+        def version_chain(entry_id:, max_depth: nil, **)
           return not_started_error unless started?
 
-          chain = []
-          current_id = entry_id
-          seen = Set.new
-
-          max_depth.times do
-            break unless current_id
-            break if seen.include?(current_id)
-
-            seen.add(current_id)
-            row = visible_entry(id: current_id)
-            break unless row
-
-            chain << row
-            current_id = row[:parent_knowledge_id]
-          end
-
+          max_depth ||= Legion::Settings[:apollo][:versioning][:max_chain_depth]
+          chain = version_rows(entry_id: entry_id, max_depth: max_depth)
           { success: true, chain: chain, count: chain.size }
         rescue Sequel::Error => e
           handle_exception(e, level: :error, operation: 'apollo.local.version_chain', entry_id: entry_id)
@@ -299,6 +290,21 @@ module Legion
           tags = Legion::JSON.load(row[:tags])
           Legion::Apollo::Helpers::GaiaState.scoped_tags?(tags: tags) &&
             tags.one?(Legion::Apollo::Helpers::GaiaState::OWNER_TAG)
+        end
+
+        def version_rows(entry_id:, max_depth:)
+          chain = []
+          seen = Set.new
+          max_depth.times do
+            break unless entry_id && seen.add?(entry_id)
+
+            row = visible_entry(id: entry_id)
+            break unless row
+
+            chain << row
+            entry_id = row[:parent_knowledge_id]
+          end
+          chain
         end
 
         def visible_entry(id:)
@@ -774,6 +780,11 @@ module Legion
         def normalize_tags_input(tags)
           limit = [Legion::Settings[:apollo][:max_tags].to_i, Legion::Apollo::Helpers::TagNormalizer::MAX_TAGS].min
           Legion::Apollo::Helpers::TagNormalizer.normalize(Array(tags)).first(limit)
+        end
+
+        def tag_query_result(tags:, results:)
+          log.info { "Legion::Apollo::Local query_by_tags completed tag_count=#{tags.size} count=#{results.size}" }
+          { success: true, results: results, count: results.size }
         end
 
         def query_by_tags_via_sql(connection:, tags:, limit:)

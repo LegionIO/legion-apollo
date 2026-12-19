@@ -32,6 +32,7 @@ RSpec.describe Legion::Apollo::Local, 'private GAIA state' do
 
   it 'restores only the exact agent and optional owner, including expired barriers, despite a public tag cap' do
     Legion::Settings[:apollo][:max_tags] = 1
+    Legion::Settings[:apollo][:local][:tag_query_limit] = 1
     [agent, other_agent].product([owner, other_owner]).each do |agent_key, owner_key|
       expect(save_snapshot(tags: ['gaia_lifecycle', agent_key, owner_key], access_scope: 'private',
                            expires_at: '2000-01-01T00:00:00.000Z')).to include(success: true, mode: :inserted)

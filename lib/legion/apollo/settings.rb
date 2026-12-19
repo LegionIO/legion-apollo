@@ -4,6 +4,8 @@ module Legion
   module Apollo
     # Default configuration values for the Apollo client.
     module Settings
+      MAX_REFERENCE_BYTES = 262_144
+
       def self.default
         {
           enabled:        true,
@@ -20,12 +22,22 @@ module Legion
         {
           enabled:                  true,
           retention_years:          5,
+          promotion_min_confidence: 0.6,
+          reference_max_bytes:      Legion::Apollo::Settings::MAX_REFERENCE_BYTES,
+          **local_query_defaults
+        }
+      end
+
+      def self.local_query_defaults
+        {
           default_query_scope:      :all,
           fts_candidate_multiplier: 3,
           min_confidence:           0.3,
-          default_limit:            5
+          default_limit:            5,
+          tag_query_limit:          50
         }
       end
+      private_class_method :local_query_defaults
 
       def self.versioning_defaults
         {

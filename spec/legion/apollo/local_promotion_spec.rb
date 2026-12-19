@@ -83,6 +83,21 @@ RSpec.describe Legion::Apollo::Local do
         expect(parsed_tags).to include('sensor', 'calibration')
       end
 
+      it 'uses the configured limit unless the caller supplies a limit or explicitly requests all matches' do
+        Legion::Settings[:apollo][:local][:tag_query_limit] = 1
+        tags = %w[sensor calibration]
+        expect(described_class.query_by_tags(tags: tags)[:count]).to eq(1)
+        expect(described_class.query_by_tags(tags: tags, limit: 2)[:count]).to eq(2)
+        expect(described_class.query_by_tags(tags: tags, limit: 0)[:count]).to eq(0)
+        expect(described_class.query_by_tags(tags: tags, limit: nil)[:count]).to eq(2)
+      end
+
+      it 'does not treat a missing configured limit as a request for every matching row' do
+        Legion::Settings[:apollo][:local][:tag_query_limit] = nil
+        expect { described_class.query_by_tags(tags: %w[sensor]) }
+          .to raise_error(ArgumentError, 'invalid apollo.local.tag_query_limit')
+      end
+
       it 'falls back to Ruby filtering for SQL compatibility errors while the DB is usable' do
         allow(db).to receive(:[]).and_raise(Sequel::DatabaseError, 'json_each unavailable')
         allow(described_class).to receive(:query_by_tags_via_ruby).and_return([{ content: 'fallback row' }])
@@ -209,6 +224,13 @@ RSpec.describe Legion::Apollo::Local do
         result = described_class.promote_to_global(tags: %w[sensor reading], min_confidence: 0.6)
         expect(result[:success]).to be true
         expect(result[:promoted]).to eq(1)
+      end
+
+      it 'respects the promotion threshold and a caller-supplied override independently of query confidence' do
+        Legion::Settings[:apollo][:local][:promotion_min_confidence] = 0.9
+        expect(described_class.promote_to_global(tags: %w[sensor reading])[:promoted]).to eq(0)
+        expect(described_class.promote_to_global(tags: %w[sensor reading], min_confidence: 0.8)[:promoted]).to eq(1)
+        expect(Legion::Apollo).to have_received(:ingest).once
       end
 
       it 'skips entries below confidence threshold' do

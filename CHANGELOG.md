@@ -6,6 +6,7 @@
 - Add an in-process approval for one bounded document revision and one verified agent, owner and project scope. No file lookup, indexing, model call, transport or database write is performed.
 
 ### Changed
+- Honor the configured version chain depth and retrieval limits. Add local defaults for tag queries and promotion confidence, and let operators lower the 256 KiB ceiling for new reference approvals.
 - Preserve only the operation, error class and local handler location when reporting private failures. Exclude parser data, driver exceptions and nested causes from queued diagnostics.
 - Use `Legion::Apollo::Local.write_entry` for exact-tag writes. Existing callers can continue using `Legion::Apollo::Local.upsert`. The four Apollo message publishers take `payload:` as a keyword.
 - Propagate programming errors, including frozen-object errors, in local, broker and co-located operations.

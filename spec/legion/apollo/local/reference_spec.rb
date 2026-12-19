@@ -23,6 +23,41 @@ RSpec.describe Legion::Apollo::Local::Reference do
     expect(approve(content: "#{content} ")).to be_nil
   end
 
+  it 'applies the configured byte limit to new approvals without revoking previously approved revisions' do
+    Legion::Settings[:apollo][:local][:reference_max_bytes] = content.bytesize
+    approved = approve
+    Legion::Settings[:apollo][:local][:reference_max_bytes] = content.bytesize - 1
+    expect(approve).to be_nil
+    expect(approved.read(scope: scope)).to eq(content)
+  end
+
+  it 'rejects invalid limits and keeps the fixed ceiling when configured above it' do
+    [0, -1, nil, '262144'].each do |invalid|
+      Legion::Settings[:apollo][:local][:reference_max_bytes] = invalid
+      expect(approve).to be_nil
+    end
+    Legion::Settings[:apollo][:local][:reference_max_bytes] = 262_145
+    allowed = 'x' * 262_144
+    rejected = "#{allowed}x"
+    expect(approve(content: allowed, sha256: Digest::SHA256.hexdigest(allowed))).to be_a(described_class)
+    expect(approve(content: rejected, sha256: Digest::SHA256.hexdigest(rejected))).to be_nil
+  end
+
+  it 'supports standalone approval without bootstrapping settings or requiring a running store' do
+    Legion::Settings.reset!
+    expect(Legion::Settings).not_to receive(:load)
+    expect(approve).to be_a(described_class)
+    expect(Legion::Settings.loader).to be_nil
+  end
+
+  it 'honors a configured limit even when the Apollo client has not merged its defaults' do
+    Legion::Settings.reset!
+    Legion::Settings.load
+    expect(approve).to be_a(described_class)
+    Legion::Settings.merge_settings(:apollo, { local: { reference_max_bytes: 1 } })
+    expect(approve).to be_nil
+  end
+
   it 'keeps a frozen copy and cannot be retargeted to another principal or project' do
     original = content.dup
     expect(grant).to be_frozen

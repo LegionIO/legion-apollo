@@ -182,4 +182,17 @@ RSpec.describe 'Apollo::Local query' do
     expect(result[:success]).to be true
     expect(result[:mode]).to eq(:local)
   end
+
+  it 'resolves each retrieve limit through its own query settings and honors explicit overrides' do
+    Legion::Apollo.start
+    Legion::Settings[:apollo][:default_limit] = 2
+    Legion::Settings[:apollo][:local][:default_limit] = 1
+
+    expect(Legion::Apollo::Local.retrieve(text: '')[:count]).to eq(1)
+    expect(Legion::Apollo.retrieve(text: '', scope: :local)[:count]).to eq(2)
+    expect(Legion::Apollo::Local.retrieve(text: '', limit: 3)[:count]).to eq(3)
+    expect(Legion::Apollo.retrieve(text: '', scope: :local, limit: 3)[:count]).to eq(3)
+  ensure
+    Legion::Apollo.shutdown
+  end
 end

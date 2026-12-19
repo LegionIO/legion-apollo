@@ -1,8 +1,10 @@
 # frozen_string_literal: true
 
 require 'digest/sha2'
+require 'legion/apollo/settings'
 require 'legion/json'
 require 'legion/logging/helper'
+require 'legion/settings'
 
 module Legion
   module Apollo
@@ -17,7 +19,7 @@ module Legion
       class Reference
         include Legion::Logging::Helper
 
-        MAX_BYTES = 262_144
+        MAX_BYTES = Legion::Apollo::Settings::MAX_REFERENCE_BYTES
         DIGEST = /\A[0-9a-f]{64}\z/
 
         class << self
@@ -38,16 +40,29 @@ module Legion
 
         def self.approved_text(content:, **)
           return unless content.instance_of?(String)
-          return unless content.bytesize.between?(1, Legion::Apollo::Local::Reference::MAX_BYTES)
+          return unless approved_size?(bytes: content.bytesize)
 
           text = content.dup.force_encoding(Encoding::UTF_8).freeze
           text if text.valid_encoding? && text.match?(/\S/) && !text.match?(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/)
         end
 
+        def self.approved_size?(bytes:, **)
+          return false unless bytes.between?(1, Legion::Apollo::Local::Reference::MAX_BYTES)
+
+          # A standalone approval can precede Apollo and settings startup. Reading
+          # settings before a loader exists would start configuration and DNS discovery.
+          apollo = Legion::Settings[:apollo] if Legion::Settings.loader
+          local = apollo[:local] if apollo
+          return true unless local&.key?(:reference_max_bytes)
+
+          limit = local[:reference_max_bytes]
+          limit.is_a?(Integer) && bytes <= limit
+        end
+
         def self.digest?(value:, **)
           value.instance_of?(String) && value.ascii_only? && Legion::Apollo::Local::Reference::DIGEST.match?(value)
         end
-        private_class_method :new, :digest?, :approved_text
+        private_class_method :new, :digest?, :approved_text, :approved_size?
 
         def initialize(scope:, content:, sha256:, **)
           @scope = scope.dup.freeze

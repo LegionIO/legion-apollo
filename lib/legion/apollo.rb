@@ -121,7 +121,7 @@ module Legion
         end
       end
 
-      def retrieve(text:, limit: 5, scope: :global, **)
+      def retrieve(text:, limit: nil, scope: :global, **)
         query(text: text, limit: limit, scope: scope, **)
       end
 
