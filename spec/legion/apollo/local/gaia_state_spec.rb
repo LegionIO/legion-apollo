@@ -3,6 +3,7 @@
 require 'spec_helper'
 require 'sequel'
 require 'sequel/extensions/migration'
+require 'tmpdir'
 
 RSpec.describe Legion::Apollo::Local, 'private GAIA state' do
   let(:db) { Sequel.sqlite }
@@ -28,6 +29,50 @@ RSpec.describe Legion::Apollo::Local, 'private GAIA state' do
 
   def save_snapshot(content: 'synthetic evidence', tags: self.tags, access_scope: 'local', **)
     described_class.write_entry(content: content, tags: tags, source_channel: 'gaia', access_scope: access_scope, **)
+  end
+
+  context 'when a local writer is already active' do
+    around do |example|
+      Dir.mktmpdir('apollo-contention') do |dir|
+        @path = File.join(dir, 'local.sqlite3')
+        example.run
+      end
+    end
+
+    let(:db) do
+      Sequel.sqlite(@path, max_connections: 1).tap { |connection| connection.run('PRAGMA journal_mode=WAL') }
+    end
+
+    it 'waits for the writer before changing the full-text index and acknowledges the new value' do
+      expect(save_snapshot(content: 'first reading')).to include(success: true)
+      locked = Queue.new
+      release = Queue.new
+      waited = false
+      db.synchronize do |connection|
+        connection.busy_handler do |attempt|
+          waited = true
+          release << true if attempt.zero?
+          sleep 0.001
+          attempt < 1000
+        end
+      end
+      other = Sequel.sqlite(@path)
+      writer = Thread.new do
+        other.transaction(mode: :immediate) do
+          locked << true
+          release.pop(timeout: 3)
+        end
+      end
+      expect(locked.pop(timeout: 3)).to be(true)
+      expect(db).to receive(:transaction).with(hash_including(mode: :immediate)).and_call_original
+      expect(save_snapshot(content: 'second reading')).to include(success: true, mode: :updated)
+      expect(waited).to be(true)
+      expect(described_class.gaia_entries(tags: tags)[:results]).to contain_exactly(include(content: 'second reading'))
+    ensure
+      release << true if release
+      writer&.value
+      other&.disconnect
+    end
   end
 
   it 'restores only the exact agent and optional owner, including expired barriers, despite a public tag cap' do

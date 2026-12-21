@@ -857,7 +857,8 @@ module Legion
             existing[:raw_content] unless existing[:raw_content] == existing[:content]
           end
 
-          connection.transaction do
+          # FTS reads before deleting. Reserve the writer before that read to avoid a lock upgrade.
+          connection.transaction(mode: :immediate) do
             Legion::Data::Model::Local::Apollo::KnowledgeFts.on(database: connection).where(rowid: existing[:id]).delete
             entry = Legion::Data::Model::Local::Apollo::Knowledge.on(database: connection).where(id: existing[:id])
             entry.update(

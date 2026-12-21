@@ -7,6 +7,7 @@
 - Add scoped tracker erasure with an ownership check. Delete the approved records, their source links and full-text index entries in one transaction while retaining lifecycle barriers.
 
 ### Changed
+- Reserve SQLite's writer before replacing an existing full-text index entry so a concurrent Memory flush can finish before the tracker update.
 - Read confidence, similarity, inference visibility, history, graph and excerpt defaults from Apollo settings. Preserve explicit zero scores, false filters and partial overrides. Standalone reference approval leaves host settings untouched.
 - Test local model operations against the final `legion-data` 1.11.12 companion revision in CI and security checks.
 - Use named local Apollo models on the active SQLite connection for knowledge, full-text search, source links and graph operations. Local storage requires `legion-data` 1.11.12 or later.
