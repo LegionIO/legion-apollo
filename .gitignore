@@ -2,6 +2,7 @@ coverage/
 *.gem
 Gemfile.lock
 .bundle/
+.ci-dependencies/
 .worktrees
 tmp/
 docs/superpowers/

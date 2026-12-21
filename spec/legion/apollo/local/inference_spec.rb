@@ -29,26 +29,26 @@ RSpec.describe 'Apollo::Local inference tagging' do
 
   it 'stores is_inference flag on ingest' do
     Legion::Apollo::Local.ingest(content: 'LLM synthesized fact', tags: %w[ai], is_inference: true)
-    row = db[:local_knowledge].where(content: 'LLM synthesized fact').first
+    row = Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).first(content: 'LLM synthesized fact')
     expect(row[:is_inference]).to be_truthy
   end
 
   it 'defaults is_inference to false' do
     Legion::Apollo::Local.ingest(content: 'Extracted fact from doc', tags: %w[doc])
-    row = db[:local_knowledge].where(content: 'Extracted fact from doc').first
+    row = Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).first(content: 'Extracted fact from doc')
     expect(row[:is_inference]).to be_falsey
   end
 
   it 'uses INITIAL_INFERENCE_CONFIDENCE when is_inference and no explicit confidence' do
     Legion::Apollo::Local.ingest(content: 'Inferred knowledge', tags: %w[ai], is_inference: true)
-    row = db[:local_knowledge].where(content: 'Inferred knowledge').first
+    row = Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).first(content: 'Inferred knowledge')
     expect(row[:confidence]).to eq(Legion::Apollo::Helpers::Confidence::INITIAL_INFERENCE_CONFIDENCE)
   end
 
   it 'respects explicit confidence even for inferences' do
     Legion::Apollo::Local.ingest(content: 'High confidence inference', tags: %w[ai], is_inference: true,
                                  confidence: 0.8)
-    row = db[:local_knowledge].where(content: 'High confidence inference').first
+    row = Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).first(content: 'High confidence inference')
     expect(row[:confidence]).to eq(0.8)
   end
 

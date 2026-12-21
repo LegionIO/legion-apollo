@@ -33,7 +33,7 @@ RSpec.describe 'Apollo::Local temporal expiry metadata' do
       tags:          %w[policy],
       forget_reason: 'policy: deployment freeze window ends'
     )
-    row = db[:local_knowledge].where(content: 'Deployment freeze until June').first
+    row = Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).first(content: 'Deployment freeze until June')
     expect(row[:forget_reason]).to eq('policy: deployment freeze window ends')
   end
 
@@ -45,7 +45,7 @@ RSpec.describe 'Apollo::Local temporal expiry metadata' do
       expires_at:    future,
       forget_reason: 'policy: 24h window'
     )
-    row = db[:local_knowledge].where(content: 'Short-lived policy note').first
+    row = Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).first(content: 'Short-lived policy note')
     expect(row[:expires_at]).to eq(future)
   end
 
@@ -61,7 +61,7 @@ RSpec.describe 'Apollo::Local temporal expiry metadata' do
     expect(result).to include(success: true, mode: :deduplicated)
     expect(visible.map { |row| row[:id] }).to eq([original[:id]])
     expect(visible.first[:raw_content]).to eq('Original source')
-    expect(Legion::JSON.parse(visible.first[:tags])).to eq(['original'])
+    expect(Legion::JSON.load(visible.first[:tags])).to eq(['original'])
   end
 
   it 'honors an explicit expiry when restoring a duplicate' do
@@ -71,7 +71,7 @@ RSpec.describe 'Apollo::Local temporal expiry metadata' do
 
     Legion::Apollo::Local.ingest(content: 'Short renewal', expires_at: future)
 
-    expect(db[:local_knowledge].first[:expires_at]).to eq(future)
+    expect(Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).first[:expires_at]).to eq(future)
   end
 
   it 'does not extend the retention of an active duplicate' do
@@ -80,18 +80,18 @@ RSpec.describe 'Apollo::Local temporal expiry metadata' do
 
     Legion::Apollo::Local.ingest(content: 'Active knowledge')
 
-    expect(db[:local_knowledge].first[:expires_at]).to eq(future)
+    expect(Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).first[:expires_at]).to eq(future)
   end
 
   it 'defaults forget_reason to nil' do
     Legion::Apollo::Local.ingest(content: 'Regular fact', tags: %w[general])
-    row = db[:local_knowledge].where(content: 'Regular fact').first
+    row = Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).first(content: 'Regular fact')
     expect(row[:forget_reason]).to be_nil
   end
 
   it 'uses default retention when no explicit expires_at' do
     Legion::Apollo::Local.ingest(content: 'Default expiry fact', tags: %w[general])
-    row = db[:local_knowledge].where(content: 'Default expiry fact').first
+    row = Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).first(content: 'Default expiry fact')
     expect(row[:expires_at]).not_to be_nil
     parsed = Time.parse(row[:expires_at])
     expect(parsed).to be > (Time.now.utc + (4 * 365.25 * 24 * 3600))

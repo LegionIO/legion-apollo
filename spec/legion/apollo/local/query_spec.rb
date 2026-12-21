@@ -115,12 +115,13 @@ RSpec.describe 'Apollo::Local query' do
   it 'excludes expired entries' do
     now = Time.now.utc.strftime('%Y-%m-%dT%H:%M:%S.%LZ')
     past = (Time.now.utc - 3600).strftime('%Y-%m-%dT%H:%M:%S.%LZ')
-    db[:local_knowledge].insert(
+    Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).insert(
       content: 'expired entry', content_hash: 'expired123', tags: '["test"]',
       confidence: 1.0, expires_at: past, created_at: now, updated_at: now
     )
-    fts_id = db[:local_knowledge].max(:id)
-    db.run("INSERT INTO local_knowledge_fts(rowid, content, tags) VALUES (#{fts_id}, 'expired entry', '[\"test\"]')")
+    fts_id = Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).max(:id)
+    Legion::Data::Model::Local::Apollo::KnowledgeFts.on(database: db)
+                                                    .insert(rowid: fts_id, content: 'expired entry', tags: '["test"]')
     result = Legion::Apollo::Local.query(text: 'expired')
     expired_results = result[:results].select { |r| r[:content] == 'expired entry' }
     expect(expired_results).to be_empty

@@ -4,11 +4,13 @@ Apollo is the LegionIO knowledge client. It gives extensions one API for writing
 
 **Version**: 0.5.15
 
-`legion-apollo` provides `query`, `ingest`, and `retrieve` with smart routing: co-located `lex-apollo`, RabbitMQ transport, node-local SQLite, or graceful failure. `Apollo::Local` mirrors the same public API for offline and low-latency retrieval without requiring remote infrastructure.
+Add `gem 'legion-apollo'` to your Gemfile and run `bundle install`. The client uses `legion-settings` 1.4.5 or later. Start the optional adapters you need before the first request. The local store uses `legion-data` 1.11.12 or later. Remote publication uses `legion-transport` 1.4.32 or later.
 
 ## Usage
 
 ```ruby
+require 'legion/apollo'
+
 Legion::Apollo.start
 
 # Global knowledge store (requires lex-apollo or RabbitMQ)
@@ -49,9 +51,13 @@ results = Legion::Apollo.query(text: 'policy', scope: :local, as_of: '2026-05-01
 | `:local` | `Apollo::Local` SQLite+FTS5 store (node-local) |
 | `:all` | Both merged, deduped by `content_hash`, ranked by confidence |
 
+The client checks the current connection state of each optional adapter. Broker requests use the `legion.apollo` exchange and the `legion.apollo.ingest` and `legion.apollo.query` routing keys. A result of `{ success: true, mode: :async }` means the broker accepted the request. Supply `reply_to:` and `correlation_id:` for a query response.
+
+The writeback publisher uses `legion.apollo.writeback.store` for a vectorized document and `legion.apollo.writeback.vectorize` when embedding is needed. The optional `AccessBoost` event retains its original `apollo.access.boost` routing key on the `apollo` exchange. It requires a separate consumer. The standard query handler already records access.
+
 ## Local Store
 
-`Apollo::Local` provides a node-local knowledge store backed by SQLite + FTS5. When started (e.g., via `Legion::Apollo.start`, which calls `Legion::Apollo::Local.start` automatically), it uses `Legion::Data::Local` when available and respects `Settings[:apollo][:local][:enabled]`.
+`Legion::Apollo.start` starts the local store when `Legion::Data::Local` is connected and both `apollo.enabled` and `apollo.local.enabled` are true. In a standalone process, require `legion/data/local` and call `Legion::Data::Local.setup(database: path)` first. Apollo registers its migrations before loading the `Legion::Data::Model::Local::Apollo` models. After replacing the SQLite connection, call `Legion::Apollo::Local.start` again before querying or writing.
 
 Features:
 - Content-hash dedup (MD5 of normalized content)
@@ -82,6 +88,8 @@ after a caller strips the markers or converts an evidence payload to plain text.
 GAIA restores its own records with the in-process `Legion::Apollo::Local.gaia_entries(tags:)` method. Supply the tracker family, one agent tag (`a:` followed by the first 62 lowercase hexadecimal digits of the agent ID's SHA-256 digest), and the owner tag when reading a single owner. The method requires every supplied tag and includes expired lifecycle records so a knowledge retention window cannot remove a revocation barrier. It has no HTTP or transport endpoint.
 
 Legacy snapshots still occupy the SQLite knowledge table and its transactional FTS index. Database access and backups require the same protection as the records themselves. This release does not remove previously shared data.
+
+To erase tracker records, the trusted host calls `Legion::Apollo::Local.delete_gaia_entries(tags: [agent_tag, owner_tag])` with a block. The block receives each matching row as a hash and validates its family and encoded ownership before returning true. Apollo skips lifecycle barriers and deletes the selected records, source links and FTS entries atomically. Check `success:` and `count:` on the result. This operation has no HTTP or broker endpoint.
 
 ### Operator-approved reference documents
 
@@ -118,6 +126,7 @@ can already read the application's memory.
     "local": {
       "enabled": true,
       "retention_years": 5,
+      "default_query_scope": "all",
       "default_limit": 5,
       "tag_query_limit": 50,
       "promotion_min_confidence": 0.6,
@@ -133,6 +142,8 @@ can already read the application's memory.
 `Legion::Apollo.query` for every scope. Calls directly to `Legion::Apollo::Local`
 use `apollo.local.default_limit` for text queries and retrieval. An explicit
 `limit:` takes precedence.
+
+`Legion::Apollo::Runners::Request.retrieve` uses `apollo.local.default_query_scope` unless the caller provides a scope. The public client defaults to `:global`.
 
 | Local operation | Setting | Effect |
 | --- | --- | --- |

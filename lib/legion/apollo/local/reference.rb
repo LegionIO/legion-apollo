@@ -19,7 +19,6 @@ module Legion
       class Reference
         include Legion::Logging::Helper
 
-        MAX_BYTES = Legion::Apollo::Settings::MAX_REFERENCE_BYTES
         DIGEST = /\A[0-9a-f]{64}\z/
 
         class << self
@@ -47,17 +46,14 @@ module Legion
         end
 
         def self.approved_size?(bytes:, **)
-          return false unless bytes.between?(1, Legion::Apollo::Local::Reference::MAX_BYTES)
+          return false unless bytes.between?(1, Legion::Apollo::Settings::MAX_REFERENCE_BYTES)
 
           # A standalone approval can precede Apollo and settings startup. Reading
           # settings before a loader exists would start configuration and DNS discovery.
-          return true unless Legion::Settings.loader
+          return true unless Legion::Settings.loader && Legion::Settings[:apollo]
 
-          apollo = Legion::Settings[:apollo]
-          local = apollo && apollo[:local]
-          return true unless local&.key?(:reference_max_bytes)
-
-          limit = local[:reference_max_bytes]
+          Legion::Settings.register_library(:apollo, Legion::Apollo::Settings.default)
+          limit = Legion::Settings[:apollo][:local][:reference_max_bytes]
           limit.is_a?(Integer) && bytes <= limit
         end
 

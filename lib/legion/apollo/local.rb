@@ -3,6 +3,7 @@
 require 'digest'
 require 'legion/logging'
 require 'legion/apollo/helpers/gaia_state'
+require 'legion/apollo/helpers/input'
 require 'legion/apollo/local/reference'
 require 'legion/apollo/settings'
 require 'legion/settings'
@@ -24,6 +25,7 @@ module Legion
 
       class << self # rubocop:disable Metrics/ClassLength
         include Legion::Logging::Helper
+        include Legion::Apollo::Helpers::Input
 
         def start(**)
           Legion::Apollo::Local::LIFECYCLE_MUTEX.synchronize do
@@ -33,13 +35,13 @@ module Legion
           rescue IOError, SystemCallError, RuntimeError, Legion::JSON::ParseError => e
             failure = Legion::Apollo::Helpers::GaiaState::PrivateError.new(error_class: e.class.name)
             handle_exception(failure, level: :error, operation: 'apollo.local.start')
-            @started = false
+            @connection = nil
           end
         end
 
         def shutdown(**)
           Legion::Apollo::Local::LIFECYCLE_MUTEX.synchronize do
-            @started = false
+            @connection = nil
             log.info 'Legion::Apollo::Local shutdown'
           rescue FrozenError
             raise
@@ -49,8 +51,8 @@ module Legion
           end
         end
 
-        def started?
-          @started == true
+        def started?(**)
+          !@connection.nil? && data_local_available? && @connection.equal?(Legion::Data::Local.connection)
         end
 
         def ingest(content:, tags: [], access_scope: 'global', **opts) # rubocop:disable Metrics/MethodLength,Metrics/AbcSize
@@ -59,7 +61,7 @@ module Legion
                                                        options: opts)
           return private_state_error if protected_parent?(parent_id: opts[:parent_knowledge_id])
 
-          tags = normalize_tags_input(tags)
+          tags = Legion::Apollo::Helpers::TagNormalizer.normalize(tags: Array(tags))
           return private_state_error if Legion::Apollo::Helpers::GaiaState.reserved_tags?(tags: tags)
 
           content = normalize_text_input(content)
@@ -67,11 +69,7 @@ module Legion
           duplicate = Legion::Apollo::Local::WRITE_MUTEX.synchronize { deduplicated_ingest(hash, expires_at: opts[:expires_at]) }
           return duplicate if duplicate
 
-          embedding_fields = embedding_columns(content: content, options: opts)
-          Legion::Apollo::Local::WRITE_MUTEX.synchronize do
-            ingest_without_lock(content: content, tags: tags, embedding_fields: embedding_fields,
-                                **inject_identity_context(opts).merge(access_scope: access_scope))
-          end
+          persist_ingest(content: content, tags: tags, options: opts.merge(access_scope: access_scope))
         rescue FrozenError
           raise
         rescue Sequel::Error, IOError, SystemCallError, RuntimeError, Legion::JSON::ParseError => e
@@ -103,7 +101,7 @@ module Legion
           end
 
           text = normalize_text_input(text)
-          tags = normalize_tags_input(tags)
+          tags = Legion::Apollo::Helpers::TagNormalizer.normalize(tags: Array(tags))
           limit ||= Legion::Settings[:apollo][:local][:default_limit]
           min_confidence ||= Legion::Settings[:apollo][:local][:min_confidence]
           multiplier = Legion::Settings[:apollo][:local][:fts_candidate_multiplier]
@@ -140,13 +138,13 @@ module Legion
           query(text: text, limit: limit, **)
         end
 
-        def graph
+        def graph(**)
           Legion::Apollo::Local::Graph
         end
 
-        def reset!
-          LIFECYCLE_MUTEX.synchronize do
-            @started = false
+        def reset!(**)
+          Legion::Apollo::Local::LIFECYCLE_MUTEX.synchronize do
+            @connection = nil
           end
         end
 
@@ -163,9 +161,7 @@ module Legion
             raise ArgumentError, 'invalid apollo.local.tag_query_limit' unless limit.is_a?(Integer) && limit >= 0
           end
 
-          tags = normalize_tags_input(tags)
-          results = query_by_tags_via_sql(connection: connection, tags: tags, limit: limit)
-          tag_query_result(tags: tags, results: results)
+          tag_query_result(connection: connection, tags: tags, limit: limit)
         rescue Sequel::Error => e
           handle_exception(
             e,
@@ -193,6 +189,16 @@ module Legion
           failure = Legion::Apollo::Helpers::GaiaState::PrivateError.new(error_class: e.class.name)
           handle_exception(failure, level: :warn, operation: :apollo_gaia_entries)
           gaia_storage_error
+        end
+
+        # Only the in-process tracker can validate ownership of the encoded
+        # payload. Never remove its revocation barrier or accept a partial scope.
+        def delete_gaia_entries(tags:, **, &owned)
+          connection = local_db_connection
+          return not_started_error unless local_db_usable?(connection)
+          return private_state_error unless owned && Legion::Apollo::Helpers::GaiaState.owner_pair?(tags: tags)
+
+          erase_snapshots(connection: connection, tags: tags, &owned)
         end
 
         def promote_to_global(tags:, min_confidence: nil, **) # rubocop:disable Metrics/MethodLength,Metrics/AbcSize,Metrics/CyclomaticComplexity,Metrics/PerceivedComplexity
@@ -263,7 +269,8 @@ module Legion
           return not_started_error unless started?
           return { success: true, links: [], count: 0 } if protected_parent?(parent_id: entry_id)
 
-          links = db[:local_source_links].where(entry_id: entry_id).all
+          links = Legion::Data::Model::Local::Apollo::SourceLink.on(database: Legion::Data::Local.connection)
+                                                                .where(entry_id: entry_id).all
           { success: true, links: links, count: links.size }
         rescue Sequel::Error => e
           handle_exception(e, level: :error, operation: 'apollo.local.source_links_for', entry_id: entry_id)
@@ -282,8 +289,48 @@ module Legion
         end
 
         def snapshot_rows(connection:, tags:)
-          rows = connection[:local_knowledge].where(source_channel: 'gaia', access_scope: %w[private local])
-          matching_tags(dataset: rows, tags: tags).all
+          Legion::Data::Model::Local::Apollo::Knowledge.on(database: connection)
+                                                       .where(source_channel: 'gaia', access_scope: %w[private local])
+                                                       .matching_tags(tags: tags).all
+        end
+
+        def erase_snapshots(connection:, tags:, &owned)
+          Legion::Apollo::Local::WRITE_MUTEX.synchronize do
+            connection.transaction(mode: :immediate, savepoint: true, rollback: :reraise) do
+              delete_snapshots(connection: connection, tags: tags, &owned)
+            end
+          end
+        rescue Sequel::Error, Legion::JSON::ParseError, IOError, SystemCallError => e
+          # The SQLite adapter wraps ArgumentError raised by a predicate.
+          raise e.wrapped_exception if e.is_a?(Sequel::Error) && e.wrapped_exception.is_a?(ArgumentError)
+
+          failure = Legion::Apollo::Helpers::GaiaState::PrivateError.new(error_class: e.class.name)
+          handle_exception(failure, level: :error, operation: :apollo_delete_gaia_entries)
+          gaia_storage_error
+        end
+
+        def delete_snapshots(connection:, tags:)
+          rows = snapshot_rows(connection: connection, tags: tags)
+          return gaia_storage_error unless rows.all? { |row| scoped_snapshot?(row: row) }
+
+          ids = rows.filter_map do |row|
+            next if Legion::JSON.load(row[:tags]).include?('gaia_lifecycle')
+
+            id = row.fetch(:id)
+            id if yield(row)
+          end
+          { success: true, count: delete_snapshot_rows(connection: connection, ids: ids) }
+        end
+
+        def delete_snapshot_rows(connection:, ids:)
+          return 0 if ids.empty?
+
+          Legion::Data::Model::Local::Apollo::KnowledgeFts.on(database: connection).where(rowid: ids).delete
+          Legion::Data::Model::Local::Apollo::SourceLink.on(database: connection).where(entry_id: ids).delete
+          count = Legion::Data::Model::Local::Apollo::Knowledge.on(database: connection).where(id: ids).delete
+          raise Sequel::Error, 'incomplete tracker erasure' unless count == ids.size
+
+          count
         end
 
         def scoped_snapshot?(row:)
@@ -308,7 +355,8 @@ module Legion
         end
 
         def visible_entry(id:)
-          row = db[:local_knowledge].where(id: id).first
+          row = Legion::Data::Model::Local::Apollo::Knowledge.on(database: Legion::Data::Local.connection)
+                                                             .first(id: id)
           row unless row && Legion::Apollo::Helpers::GaiaState.protected_row?(row: row)
         end
 
@@ -320,7 +368,8 @@ module Legion
         def protected_parent?(parent_id:)
           return false unless parent_id
 
-          row = db[:local_knowledge].where(id: parent_id).first
+          row = Legion::Data::Model::Local::Apollo::Knowledge.on(database: Legion::Data::Local.connection)
+                                                             .first(id: parent_id)
           row && Legion::Apollo::Helpers::GaiaState.protected_row?(row: row)
         end
 
@@ -332,11 +381,25 @@ module Legion
           { success: false, error: :gaia_storage_unavailable }
         end
 
+        def persist_ingest(content:, tags:, options:)
+          connection = @connection
+          embedding_fields = embedding_columns(content: content, options: options)
+          Legion::Apollo::Local::WRITE_MUTEX.synchronize do
+            return not_started_error unless started? && connection.equal?(@connection)
+
+            ingest_without_lock(content: content, tags: tags, embedding_fields: embedding_fields,
+                                **inject_identity_context(options))
+          end
+        end
+
         def persist_entry(content:, tags:, snapshot:, options:)
+          connection = @connection
           duplicate = check_upsert_duplicate(content: content, tags: tags, options: options)
           return duplicate if duplicate
 
           fields = embedding_columns(content: content, options: options, snapshot: snapshot)
+          return not_started_error unless started? && connection.equal?(@connection)
+
           persist_upsert(content: content, tags: tags, options: options, fields: fields, snapshot: snapshot)
         rescue Sequel::Error, IOError, SystemCallError, Legion::JSON::ParseError => e
           failure = Legion::Apollo::Helpers::GaiaState::PrivateError.new(error_class: e.class.name)
@@ -346,7 +409,7 @@ module Legion
 
         def entry_tags(tags:, snapshot:, source:, scope:)
           unless snapshot
-            normalized = normalize_tags_input(tags)
+            normalized = Legion::Apollo::Helpers::TagNormalizer.normalize(tags: Array(tags))
             return normalized.sort unless Legion::Apollo::Helpers::GaiaState.reserved_tags?(tags: normalized)
 
             return
@@ -360,7 +423,8 @@ module Legion
         def check_upsert_duplicate(content:, tags:, options:)
           hash = storage_hash(content: content, tags: tags, options: options)
           Legion::Apollo::Local::WRITE_MUTEX.synchronize do
-            next unless db[:local_knowledge].where(tags: Legion::JSON.dump(tags)).empty?
+            rows = Legion::Data::Model::Local::Apollo::Knowledge.on(database: Legion::Data::Local.connection)
+            next unless rows.where(tags: Legion::JSON.dump(tags)).empty?
 
             deduplicated_ingest(hash, expires_at: options[:expires_at])
           end
@@ -369,12 +433,13 @@ module Legion
         def persist_upsert(content:, tags:, options:, fields:, snapshot:)
           tag_json = Legion::JSON.dump(tags)
           Legion::Apollo::Local::WRITE_MUTEX.synchronize do
-            existing = db[:local_knowledge].where(tags: tag_json).first
+            connection = Legion::Data::Local.connection
+            existing = Legion::Data::Model::Local::Apollo::Knowledge.on(database: connection).first(tags: tag_json)
             return insert_upsert(content: content, tags: tags, fields: fields, options: options) unless existing
             return private_state_error if !snapshot && Legion::Apollo::Helpers::GaiaState.protected_row?(row: existing)
 
-            update_upsert_entry(existing: existing, content: content, tags: tags, opts: options,
-                                embedding_fields: fields)
+            update_upsert_entry(existing: existing, content: content, tags: tags,
+                                opts: options.merge(fields), connection: connection)
           end
         end
 
@@ -386,17 +451,13 @@ module Legion
 
         def data_local_available?
           # The local store requires the optional legion-data adapter.
-          defined?(Legion::Data::Local) && Legion::Data::Local.connected?
-        end
-
-        def db
-          Legion::Data::Local.connection
+          !defined?(Legion::Data::Local).nil? && Legion::Data::Local.connected?
         end
 
         def local_db_connection
           return unless started? && data_local_available?
 
-          db
+          Legion::Data::Local.connection
         end
 
         def local_db_usable?(connection)
@@ -415,21 +476,25 @@ module Legion
         end
 
         def start_without_lock
-          return if @started
+          return if started?
 
+          @connection = nil
           # A standalone local store may start before the Apollo client boots.
-          Legion::Settings.merge_settings(:apollo, Legion::Apollo::Settings.default)
-          return unless Legion::Settings[:apollo][:local][:enabled] && data_local_available?
+          Legion::Settings.register_library(:apollo, Legion::Apollo::Settings.default)
+          return unless Legion::Settings[:apollo][:enabled] && Legion::Settings[:apollo][:local][:enabled]
+          return unless data_local_available?
           return unless register_local_migrations
 
+          @connection = Legion::Data::Local.connection
           log.info 'Legion::Apollo::Local started'
-          @started = true
+          true
         end
 
         # Sequel is loaded by the optional local adapter. SQLite may wrap
         # an argument error from a migration in a database error.
         def register_local_migrations
           Legion::Data::Local.register_migrations(name: :apollo_local, path: Legion::Apollo::Local::MIGRATION_PATH)
+          require 'legion/apollo/local/models'
           true
         rescue Sequel::Error => e
           case e.wrapped_exception
@@ -530,17 +595,22 @@ module Legion
         end
 
         def persist_ingest_row(row, opts = {})
-          db.transaction do
-            id = db[:local_knowledge].insert(row)
-            sync_fts!(id, row[:content], row[:tags])
-            create_source_link(id, opts) if opts[:source_uri]
+          connection = Legion::Data::Local.connection
+          connection.transaction do
+            id = Legion::Data::Model::Local::Apollo::Knowledge.on(database: connection).insert(row)
+            sync_fts!(connection: connection, id: id, content: row[:content], tags_json: row[:tags])
+            create_source_link(connection: connection, entry_id: id, opts: opts) if opts[:source_uri]
             id
           end
+        rescue Sequel::DatabaseError => e
+          raise e.wrapped_exception if e.wrapped_exception.is_a?(ArgumentError)
+
+          raise
         end
 
-        def create_source_link(entry_id, opts)
+        def create_source_link(connection:, entry_id:, opts:)
           source = opts.slice(:source_uri, :source_hash, :extraction_method)
-          db[:local_source_links].insert(
+          Legion::Data::Model::Local::Apollo::SourceLink.on(database: connection).insert(
             source.merge(entry_id: entry_id, relevance_score: opts[:relevance_score] || 1.0,
                          created_at: Time.now.utc.strftime('%Y-%m-%dT%H:%M:%S.%LZ'))
           )
@@ -550,14 +620,15 @@ module Legion
         end
 
         def deduplicated_ingest(hash, expires_at: nil) # rubocop:disable Metrics/MethodLength
-          dataset = db[:local_knowledge].where(content_hash: hash)
+          dataset = Legion::Data::Model::Local::Apollo::Knowledge.on(database: Legion::Data::Local.connection)
+                                                                 .where(content_hash: hash)
           existing = dataset.select(:expires_at).first
           return unless existing
 
           now = Time.now.utc.strftime('%Y-%m-%dT%H:%M:%S.%LZ')
           previous_expiry = existing[:expires_at]
           if previous_expiry && previous_expiry <= now
-            dataset.where(Sequel.lit('expires_at <= ?', now))
+            dataset.where(Sequel[:expires_at] <= now)
                    .update(expires_at: expires_at || compute_expires_at, updated_at: now)
           end
           log.info 'Legion::Apollo::Local ingest deduplicated'
@@ -567,7 +638,8 @@ module Legion
         def mark_parent_superseded(parent_id)
           return unless parent_id
 
-          db[:local_knowledge].where(id: parent_id).update(is_latest: false)
+          Legion::Data::Model::Local::Apollo::Knowledge.on(database: Legion::Data::Local.connection)
+                                                       .where(id: parent_id).update(is_latest: false)
           log.info { "Legion::Apollo::Local marked entry id=#{parent_id} as superseded" }
         rescue Sequel::Error => e
           failure = Legion::Apollo::Helpers::GaiaState::PrivateError.new(error_class: e.class.name)
@@ -600,10 +672,9 @@ module Legion
           (Time.now.utc + (years * 365.25 * 24 * 3600)).strftime('%Y-%m-%dT%H:%M:%S.%LZ')
         end
 
-        def sync_fts!(id, content, tags_json)
-          sql = 'INSERT INTO local_knowledge_fts(rowid, content, tags) ' \
-                "VALUES (#{id}, #{db.literal(content)}, #{db.literal(tags_json)})"
-          db.run(sql)
+        def sync_fts!(connection:, id:, content:, tags_json:)
+          Legion::Data::Model::Local::Apollo::KnowledgeFts.on(database: connection)
+                                                          .insert(rowid: id, content: content, tags: tags_json)
           log.debug { "Legion::Apollo::Local FTS synced id=#{id}" }
         end
 
@@ -622,31 +693,29 @@ module Legion
           { created_at: now, updated_at: now }
         end
 
-        def fts_search(text, as_of: nil) # rubocop:disable Metrics/MethodLength,Metrics/AbcSize
+        def fts_search(text, as_of: nil, &)
           now = Time.now.utc.strftime('%Y-%m-%dT%H:%M:%S.%LZ')
-          return yield active_knowledge_dataset(now: now, as_of: as_of) if text.to_s.strip.empty?
+          rows = Legion::Data::Model::Local::Apollo::Knowledge.on(database: Legion::Data::Local.connection)
+                                                              .active(now: now, as_of: as_of)
+          return yield rows if text.strip.empty?
 
-          tokens = text.to_s.scan(/[\p{L}\p{N}_]+/)
-          return yield ilike_search(text, now: now, as_of: as_of) if tokens.empty?
+          tokens = text.scan(/[\p{L}\p{N}_]+/)
+          return yield ilike_search(text, rows: rows) if tokens.empty?
 
-          escaped = tokens.map { |t| %("#{t}") }.join(' ')
-          temporal_sql, temporal_params = temporal_window_sql(as_of, table_alias: 'lk')
-          yield db.fetch(
-            'SELECT lk.* FROM local_knowledge lk ' \
-            'INNER JOIN local_knowledge_fts fts ON lk.id = fts.rowid ' \
-            "WHERE local_knowledge_fts MATCH ? AND lk.expires_at > ?#{temporal_sql} " \
-            'ORDER BY fts.rank',
-            escaped, now, *temporal_params
-          )
-        rescue Sequel::Error => e
-          handle_exception(e, level: :warn, operation: 'apollo.local.fts_search', fallback: :ilike)
-          yield ilike_search(text, now: Time.now.utc.strftime('%Y-%m-%dT%H:%M:%S.%LZ'), as_of: as_of)
+          search_tokens(text: text, tokens: tokens, rows: rows, &)
         end
 
-        def ilike_search(text, now:, as_of: nil)
-          safe_text = text.to_s.gsub('\\', '\\\\\\\\').gsub('%', '\%').gsub('_', '\_')
-          active_knowledge_dataset(now: now, as_of: as_of)
-            .where(Sequel.lit("content LIKE ? ESCAPE '\\' COLLATE NOCASE", "%#{safe_text}%"))
+        def search_tokens(text:, tokens:, rows:)
+          terms = tokens.map { |token| %("#{token}") }.join(' ')
+          yield rows.full_text(terms: terms)
+        rescue Sequel::DatabaseError => e
+          failure = Legion::Apollo::Helpers::GaiaState::PrivateError.new(error_class: e.class.name)
+          handle_exception(failure, level: :warn, operation: 'apollo.local.fts_search', fallback: :ilike)
+          yield ilike_search(text, rows: rows)
+        end
+
+        def ilike_search(text, rows:)
+          rows.where(Sequel.ilike(:content, "%#{rows.escape_like(text)}%"))
         end
 
         def filter_candidates(candidates, min_confidence:, tags:, options: {}) # rubocop:disable Metrics/CyclomaticComplexity,Metrics/PerceivedComplexity,Metrics/MethodLength,Metrics/AbcSize
@@ -675,28 +744,6 @@ module Legion
             end
           end
           candidates
-        end
-
-        def active_knowledge_dataset(now:, as_of: nil)
-          apply_temporal_window(db[:local_knowledge].where(Sequel.lit('expires_at > ?', now)), as_of)
-        end
-
-        def apply_temporal_window(dataset, as_of)
-          return dataset if as_of.to_s.empty?
-
-          dataset.where(
-            Sequel.lit('(valid_from IS NULL OR valid_from <= ?) AND (valid_to IS NULL OR valid_to >= ?)', as_of, as_of)
-          )
-        end
-
-        def temporal_window_sql(as_of, table_alias:)
-          return ['', []] if as_of.to_s.empty?
-
-          [
-            " AND (#{table_alias}.valid_from IS NULL OR #{table_alias}.valid_from <= ?) " \
-            "AND (#{table_alias}.valid_to IS NULL OR #{table_alias}.valid_to >= ?)",
-            [as_of, as_of]
-          ]
         end
 
         def temporally_valid?(row, as_of)
@@ -728,11 +775,11 @@ module Legion
 
           scored = candidates.map do |c|
             entry_vec = parse_embedding(c[:embedding])
-            score = entry_vec ? Legion::Apollo::Helpers::Similarity.cosine_similarity(query_vec, entry_vec) : 0.0
+            score = Legion::Apollo::Helpers::Similarity.cosine_similarity(vec_a: query_vec, vec_b: entry_vec)
             c.merge(similarity: score)
           end
 
-          scored.sort_by { |c| -(c[:similarity] || 0) }
+          scored.sort_by { |c| -c[:similarity] }
         end
 
         def parse_embedding(embedding_json)
@@ -746,17 +793,6 @@ module Legion
           nil
         end
 
-        def normalize_text_input(value)
-          if defined?(Legion::Apollo) && Legion::Apollo.respond_to?(:normalize_text_input, true)
-            return Legion::Apollo.send(:normalize_text_input, value)
-          end
-
-          value.to_s
-        rescue StandardError => e
-          handle_exception(e, level: :debug, operation: 'apollo.local.normalize_text_input')
-          value.to_s
-        end
-
         def normalize_temporal_value(value)
           return nil if value.nil?
 
@@ -764,46 +800,29 @@ module Legion
           return nil if text.empty?
 
           Time.parse(text).utc.strftime('%Y-%m-%dT%H:%M:%S.%LZ')
-        rescue StandardError
+        rescue ArgumentError => e
+          failure = Legion::Apollo::Helpers::GaiaState::PrivateError.new(error_class: e.class.name)
+          handle_exception(failure, level: :warn, operation: :apollo_parse_temporal_value)
           nil
         end
 
-        def normalize_raw_content_input(value, fallback:)
-          if defined?(Legion::Apollo) && Legion::Apollo.respond_to?(:normalize_raw_content_input, true)
-            return Legion::Apollo.send(:normalize_raw_content_input, value, fallback: fallback)
-          end
-
-          normalized = normalize_text_input(value)
-          normalized.strip.empty? ? fallback : normalized
-        end
-
-        def normalize_tags_input(tags)
-          limit = [Legion::Settings[:apollo][:max_tags].to_i, Legion::Apollo::Helpers::TagNormalizer::MAX_TAGS].min
-          Legion::Apollo::Helpers::TagNormalizer.normalize(Array(tags)).first(limit)
-        end
-
-        def tag_query_result(tags:, results:)
+        def tag_query_result(connection:, tags:, limit:)
+          tags = Legion::Apollo::Helpers::TagNormalizer.normalize(tags: Array(tags))
+          results = query_by_tags_via_sql(connection: connection, tags: tags, limit: limit)
           log.info { "Legion::Apollo::Local query_by_tags completed tag_count=#{tags.size} count=#{results.size}" }
           { success: true, results: results, count: results.size }
         end
 
         def query_by_tags_via_sql(connection:, tags:, limit:)
           now = Time.now.utc.strftime('%Y-%m-%dT%H:%M:%S.%LZ')
-          dataset = connection[:local_knowledge].where(Sequel.lit('expires_at > ?', now))
-          visible_tag_rows(dataset: matching_tags(dataset: dataset, tags: tags), limit: limit)
-        rescue Sequel::Error => e
+          rows = Legion::Data::Model::Local::Apollo::Knowledge.on(database: connection).active(now: now)
+          visible_tag_rows(dataset: rows.matching_tags(tags: tags), limit: limit)
+        rescue Sequel::DatabaseError => e
           raise unless local_db_usable?(connection)
 
           failure = Legion::Apollo::Helpers::GaiaState::PrivateError.new(error_class: e.class.name)
           handle_exception(failure, level: :warn, operation: :apollo_query_by_tags_via_sql)
           query_by_tags_via_ruby(connection: connection, tags: tags, limit: limit)
-        end
-
-        def matching_tags(dataset:, tags:)
-          tags.reduce(dataset) do |rows, tag|
-            rows.where(Sequel.lit('EXISTS (SELECT 1 FROM json_each(local_knowledge.tags) WHERE json_each.value = ?)',
-                                  tag))
-          end
         end
 
         def visible_tag_rows(dataset:, limit:)
@@ -814,11 +833,9 @@ module Legion
         def query_by_tags_via_ruby(connection:, tags:, limit:)
           raise Sequel::DatabaseConnectionError, 'local database unavailable' unless local_db_usable?(connection)
 
-          candidates = connection[:local_knowledge]
-                       .where(Sequel.lit('expires_at > ?', Time.now.utc.strftime('%Y-%m-%dT%H:%M:%S.%LZ')))
-                       .all
-
-          results = candidates.select do |row|
+          now = Time.now.utc.strftime('%Y-%m-%dT%H:%M:%S.%LZ')
+          candidates = Legion::Data::Model::Local::Apollo::Knowledge.on(database: connection).active(now: now)
+          results = candidates.lazy.select do |row|
             row_tags = parse_tags(row[:tags])
             tags.all? { |tag| row_tags.include?(tag) }
           end
@@ -833,29 +850,29 @@ module Legion
           Digest::SHA256.hexdigest(Legion::JSON.dump(['gaia', tags, options[:access_scope], content]))[0, 32]
         end
 
-        def update_upsert_entry(existing:, content:, tags:, opts:, embedding_fields:) # rubocop:disable Metrics/MethodLength,Metrics/AbcSize
+        def update_upsert_entry(existing:, content:, tags:, opts:, connection:) # rubocop:disable Metrics/MethodLength,Metrics/AbcSize
           content = normalize_text_input(content)
           tags_json = Legion::JSON.dump(tags)
           new_hash = storage_hash(content: content, tags: tags, options: opts)
           now = Time.now.utc.strftime('%Y-%m-%dT%H:%M:%S.%LZ')
-          expires_at = embedding_fields[:expires_at]
           raw_content = opts.fetch(:raw_content) do
             existing[:raw_content] unless existing[:raw_content] == existing[:content]
           end
 
-          db.transaction do
-            db.run("DELETE FROM local_knowledge_fts WHERE rowid = #{existing[:id]}")
-            db[:local_knowledge].where(id: existing[:id]).update(
+          connection.transaction do
+            Legion::Data::Model::Local::Apollo::KnowledgeFts.on(database: connection).where(rowid: existing[:id]).delete
+            entry = Legion::Data::Model::Local::Apollo::Knowledge.on(database: connection).where(id: existing[:id])
+            entry.update(
               content:                 content,
               raw_content:             normalize_raw_content_input(raw_content, fallback: content),
               valid_from:              normalize_temporal_value(opts.fetch(:valid_from, existing[:valid_from])),
               valid_to:                normalize_temporal_value(opts.fetch(:valid_to, existing[:valid_to])),
               content_hash:            new_hash,
               tags:                    tags_json,
-              embedding:               embedding_fields[:embedding],
-              embedded_at:             embedding_fields[:embedded_at],
+              embedding:               opts[:embedding],
+              embedded_at:             opts[:embedded_at],
               confidence:              opts.fetch(:confidence, existing[:confidence]),
-              expires_at:              expires_at,
+              expires_at:              opts[:expires_at],
               source_channel:          opts.fetch(:source_channel, existing[:source_channel]),
               source_agent:            opts.fetch(:source_agent, existing[:source_agent]),
               submitted_by:            opts.fetch(:submitted_by, existing[:submitted_by]),
@@ -865,10 +882,14 @@ module Legion
               identity_id:             opts.fetch(:identity_id, existing[:identity_id]),
               updated_at:              now
             )
-            sync_fts!(existing[:id], content, tags_json)
+            sync_fts!(connection: connection, id: existing[:id], content: content, tags_json: tags_json)
           end
           log.info { "Legion::Apollo::Local write_entry updated id=#{existing[:id]}" }
           { success: true, mode: :updated, id: existing[:id] }
+        rescue Sequel::DatabaseError => e
+          raise e.wrapped_exception if e.wrapped_exception.is_a?(ArgumentError)
+
+          raise
         end
 
         def project_tier(entry, tier) # rubocop:disable Metrics/MethodLength
@@ -884,20 +905,6 @@ module Legion
           else
             entry
           end
-        end
-
-        def inject_identity_context(opts)
-          return opts unless defined?(Legion::Identity::Process)
-
-          id = Legion::Identity::Process.identity_hash
-          {
-            identity_canonical_name: id[:canonical_name],
-            identity_principal_id:   id[:db_principal_id],
-            identity_id:             id[:db_identity_id]
-          }.compact.merge(opts)
-        rescue StandardError => e
-          handle_exception(e, level: :warn, operation: 'apollo.local.inject_identity_context')
-          opts
         end
 
         def not_started_error

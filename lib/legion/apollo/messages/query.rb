@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/logging'
-require 'legion/apollo/helpers/gaia_state'
+require 'legion/apollo/messages/publication'
 
 module Legion
   module Apollo
@@ -9,23 +9,21 @@ module Legion
       # Envelope for publishing knowledge query requests to the Apollo exchange.
       class Query
         include Legion::Logging::Helper
+        include Legion::Apollo::Messages::Publication
 
-        ROUTING_KEY = 'apollo.query'
-        EXCHANGE    = 'apollo'
+        ROUTING_KEY = 'legion.apollo.query'
+        EXCHANGE    = 'legion.apollo'
 
-        def publish(payload:, **)
-          Legion::Apollo::Helpers::GaiaState.check_publication!(payload: payload)
-          # The client also runs offline without the optional legion-transport gem.
-          unless defined?(Legion::Transport)
-            log.warn 'Legion::Apollo::Messages::Query skipped because Legion::Transport is unavailable'
-            return
-          end
+        private
 
-          exchange_name = Legion::Apollo::Messages::Query::EXCHANGE
-          exchange = Legion::Transport::Exchange.new(exchange_name, type: :topic, auto_delete: false)
-          routing_key = Legion::Apollo::Messages::Query::ROUTING_KEY
-          exchange.publish(payload, routing_key: routing_key)
-          log.info { "Legion::Apollo::Messages::Query routing_key=#{routing_key} bytes=#{payload.to_s.bytesize}" }
+        def envelope(body:)
+          Legion::Apollo::Messages::Envelope.new(
+            exchange:    Legion::Apollo::Messages::Query::EXCHANGE,
+            routing_key: Legion::Apollo::Messages::Query::ROUTING_KEY,
+            type:        'apollo_query',
+            payload:     body,
+            **body.slice(:reply_to, :correlation_id)
+          )
         end
       end
     end

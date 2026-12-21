@@ -6,8 +6,7 @@ SimpleCov.start do
 end
 
 require 'legion/apollo'
-
-require 'json'
+require 'legion/data/local'
 
 RSpec.configure do |config|
   config.before do

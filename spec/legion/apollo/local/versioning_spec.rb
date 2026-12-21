@@ -38,8 +38,8 @@ RSpec.describe 'Apollo::Local versioning' do
       supersession_type:   'updates'
     )
 
-    parent = db[:local_knowledge].where(id: parent_id).first
-    child = db[:local_knowledge].where(id: result2[:id]).first
+    parent = Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).where(id: parent_id).first
+    child = Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).where(id: result2[:id]).first
 
     expect(parent[:is_latest]).to be_falsey
     expect(child[:is_latest]).to be_truthy
@@ -102,7 +102,8 @@ RSpec.describe 'Apollo::Local versioning' do
 
   it 'stops at a repeated revision even when the configured depth is larger than the chain' do
     entry = Legion::Apollo::Local.ingest(content: 'Cyclic record')
-    db[:local_knowledge].where(id: entry[:id]).update(parent_knowledge_id: entry[:id])
+    Legion::Data::Model::Local::Apollo::Knowledge.on(database: db)
+                                                 .where(id: entry[:id]).update(parent_knowledge_id: entry[:id])
     Legion::Settings[:apollo][:versioning][:max_chain_depth] = 10
 
     expect(Legion::Apollo::Local.version_chain(entry_id: entry[:id])[:count]).to eq(1)

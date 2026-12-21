@@ -81,10 +81,18 @@ module Legion
             reserved_tags?(tags: tags.reject { |tag| tag.start_with?('a:', 'i:') })
           end
 
+          def owner_pair?(tags:, **)
+            canonical_tags?(tags: tags) && tags.size == 2 &&
+              tags.one?(Legion::Apollo::Helpers::GaiaState::AGENT_TAG) &&
+              tags.one?(Legion::Apollo::Helpers::GaiaState::OWNER_TAG)
+          end
+
           def check_publication!(payload:, **)
             data = payload.is_a?(String) ? Legion::JSON.load(payload) : payload
             raise ArgumentError, 'Apollo publication requires a JSON object' unless data.is_a?(Hash)
             raise ArgumentError, 'private_gaia_state' if restricted?(payload: data)
+
+            data
           end
 
           private
@@ -122,14 +130,15 @@ module Legion
 
           def identity_tag?(tag:)
             # The old shared-store normalizer removed colons from digest tags.
-            tag.start_with?('partner:', 'owner:', 'gaia:') || tag.match?(/\A[ai]:?[0-9a-f]{62}\z/)
+            tag.start_with?('partner:', 'owner:', 'gaia:') || tag.match?(/\A[ai](?::[0-9a-f]{62}|[0-9a-f]{62}\z)/)
           end
 
           def canonical_tags?(tags:)
             return false unless tags.is_a?(Array) && tags.size <= Legion::Apollo::Helpers::TagNormalizer::MAX_TAGS
 
             tags.all? do |tag|
-              tag.is_a?(String) && tag.ascii_only? && tag == Legion::Apollo::Helpers::TagNormalizer.normalize_one(tag)
+              tag.is_a?(String) && tag.ascii_only? &&
+                tag == Legion::Apollo::Helpers::TagNormalizer.normalize_one(tag: tag)
             end
           end
 

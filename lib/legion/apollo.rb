@@ -5,6 +5,7 @@ require 'legion/json'
 require 'legion/logging'
 require 'legion/settings'
 require 'legion/apollo/helpers/gaia_state'
+require 'legion/apollo/helpers/input'
 require 'legion/apollo/messages/ingest'
 require 'legion/apollo/messages/query'
 require 'legion/apollo/version'
@@ -24,6 +25,7 @@ module Legion
 
     class << self # rubocop:disable Metrics/ClassLength
       include Legion::Logging::Helper
+      include Legion::Apollo::Helpers::Input
 
       def start(**)
         Legion::Apollo::LIFECYCLE_MUTEX.synchronize do
@@ -34,8 +36,6 @@ module Legion
           failure = Legion::Apollo::Helpers::GaiaState::PrivateError.new(error_class: e.class.name)
           handle_exception(failure, level: :error, operation: 'apollo.start')
           nil
-        ensure
-          clear_state unless @started
         end
       end
 
@@ -49,15 +49,15 @@ module Legion
           failure = Legion::Apollo::Helpers::GaiaState::PrivateError.new(error_class: e.class.name)
           handle_exception(failure, level: :warn, operation: 'apollo.shutdown')
         ensure
-          clear_state
+          @started = false
         end
       end
 
-      def started?
+      def started?(**)
         @started == true
       end
 
-      def local
+      def local(**)
         Legion::Apollo::Local
       end
 
@@ -68,7 +68,7 @@ module Legion
         end
 
         text = normalize_text_input(text)
-        normalized_tags = normalize_tags_input(tags)
+        normalized_tags = Legion::Apollo::Helpers::TagNormalizer.normalize(tags: Array(tags))
         limit          ||= Legion::Settings[:apollo][:default_limit]
         min_confidence ||= Legion::Settings[:apollo][:min_confidence]
         opts = inject_requesting_principal_id(opts)
@@ -94,7 +94,7 @@ module Legion
           return { success: false, error: :private_gaia_state }
         end
 
-        normalized_tags = normalize_tags_input(tags)
+        normalized_tags = Legion::Apollo::Helpers::TagNormalizer.normalize(tags: Array(tags))
         normalized_content = normalize_text_input(content)
         normalized_raw_content = normalize_raw_content_input(opts[:raw_content], fallback: normalized_content)
         payload = { **inject_identity_context(opts), content: normalized_content,
@@ -133,7 +133,7 @@ module Legion
       # @param depth [Integer] max traversal hops (1..10)
       # @param direction [Symbol] :outbound (default) or :inbound
       # @return [Hash] { success:, nodes:, edges:, count: }
-      def graph_query(entity_id:, relation_type: nil, depth: 3, direction: :outbound) # rubocop:disable Metrics/MethodLength
+      def graph_query(entity_id:, relation_type: nil, depth: 3, direction: :outbound, **) # rubocop:disable Metrics/MethodLength
         return not_started_error unless started?
         return { success: false, error: :local_not_started } unless Legion::Apollo::Local.started?
 
@@ -151,52 +151,29 @@ module Legion
           depth:         depth,
           direction:     direction
         )
-      rescue StandardError => e
-        handle_exception(
-          e,
-          level:         :error,
-          operation:     'apollo.graph_query',
-          entity_id:     entity_id,
-          relation_type: relation_type,
-          depth:         depth,
-          direction:     direction
-        )
-        { success: false, error: e.message }
       end
 
-      def transport_available?
-        @transport_available == true
+      # Optional adapters can connect or disconnect after the client boots.
+      def transport_available?(**)
+        started? && !defined?(Legion::Transport).nil? && Legion::Settings.dig(:transport, :connected) == true
       end
 
-      def data_available?
-        @data_available == true
+      def data_available?(**)
+        started? && !defined?(Legion::Data).nil? && Legion::Settings.dig(:data, :connected) == true
       end
 
       private
 
       def start_without_lock
-        Legion::Settings.merge_settings(:apollo, Legion::Apollo::Settings.default)
+        Legion::Settings.register_library(:apollo, Legion::Apollo::Settings.default)
         enabled = Legion::Settings[:apollo][:enabled]
         log.info 'Legion::Apollo start skipped because apollo.enabled is false' unless enabled
         return unless enabled
 
-        detect_transport
-        detect_data
         register_routes
         Legion::Apollo::Local.start
         log.info 'Legion::Apollo started'
         @started = true
-      end
-
-      # Transport, the database adapter and co-located service are optional.
-      def detect_transport
-        @transport_available = defined?(Legion::Transport) && Legion::Settings.dig(:transport, :connected) == true
-        log.debug { "Apollo transport detected available=#{@transport_available}" }
-      end
-
-      def detect_data
-        @data_available = defined?(Legion::Data) && Legion::Settings.dig(:data, :connected) == true
-        log.debug { "Apollo data detected available=#{@data_available}" }
       end
 
       def co_located_reader?
@@ -247,7 +224,8 @@ module Legion
       end
 
       def publish_query(payload)
-        Legion::Apollo::Messages::Query.new.publish(payload: Legion::JSON.dump(payload))
+        request = payload.except(:text).merge(action: 'query', query: payload.fetch(:text))
+        Legion::Apollo::Messages::Query.new.publish(payload: request)
         log.info { "Apollo query published asynchronously text_length=#{payload[:text].to_s.length}" }
         { success: true, mode: :async }
       rescue IOError, SystemCallError, Legion::JSON::ParseError => e
@@ -257,7 +235,7 @@ module Legion
       end
 
       def publish_ingest(payload)
-        Legion::Apollo::Messages::Ingest.new.publish(payload: Legion::JSON.dump(payload))
+        Legion::Apollo::Messages::Ingest.new.publish(payload: payload)
         log.info { "Apollo ingest published asynchronously tags=#{Array(payload[:tags]).size}" }
         { success: true, mode: :async }
       rescue IOError, SystemCallError, Legion::JSON::ParseError => e
@@ -458,79 +436,6 @@ module Legion
         { success: false, error: failure.message }
       end
 
-      def normalize_text_input(value) # rubocop:disable Metrics/CyclomaticComplexity,Metrics/MethodLength
-        text = case value
-               when String
-                 value
-               when Array
-                 parts = value.filter_map { |entry| extract_text_fragment(entry) }
-                 joined = parts.map(&:to_s).map(&:strip).reject(&:empty?).join("\n")
-                 joined.empty? ? value.to_s : joined
-               when Hash
-                 extract_text_fragment(value).to_s
-               when nil
-                 ''
-               else
-                 value.to_s
-               end
-        sanitize_text_input(text)
-      end
-
-      def sanitize_text_input(value)
-        text = value.to_s.dup
-        text = text.encode(Encoding::UTF_8, invalid: :replace, undef: :replace, replace: '')
-        text = text.scrub('') unless text.valid_encoding?
-        text.delete("\u0000")
-      end
-
-      def normalize_raw_content_input(value, fallback:)
-        normalized = normalize_text_input(value)
-        normalized.strip.empty? ? fallback : normalized
-      end
-
-      def normalize_tags_input(tags)
-        limit = [Legion::Settings[:apollo][:max_tags].to_i, Legion::Apollo::Helpers::TagNormalizer::MAX_TAGS].min
-        Legion::Apollo::Helpers::TagNormalizer.normalize(Array(tags)).first(limit)
-      end
-
-      def extract_text_fragment(value) # rubocop:disable Metrics/AbcSize,Metrics/CyclomaticComplexity,Metrics/MethodLength,Metrics/PerceivedComplexity
-        case value
-        when String
-          value
-        when Array
-          value.filter_map { |entry| extract_text_fragment(entry) }.join("\n")
-        when Hash
-          text = value[:text] || value['text']
-          return text.to_s if text.is_a?(String)
-
-          content = value[:content] || value['content']
-          return extract_text_fragment(content) unless content.nil?
-
-          %i[query prompt message input value summary].each do |key|
-            candidate = value[key] || value[key.to_s]
-            return extract_text_fragment(candidate) unless candidate.nil?
-          end
-
-          value.values.filter_map { |entry| extract_text_fragment(entry) }.join("\n")
-        else
-          value.to_s
-        end
-      end
-
-      def inject_identity_context(opts)
-        return opts unless defined?(Legion::Identity::Process)
-
-        id = Legion::Identity::Process.identity_hash
-        {
-          identity_canonical_name: id[:canonical_name],
-          identity_principal_id:   id[:db_principal_id],
-          identity_id:             id[:db_identity_id]
-        }.compact.merge(opts)
-      rescue StandardError => e
-        handle_exception(e, level: :warn, operation: 'apollo.inject_identity_context')
-        opts
-      end
-
       def inject_requesting_principal_id(opts)
         return opts if opts.key?(:requesting_principal_id)
         return opts unless defined?(Legion::Identity::Process)
@@ -539,19 +444,10 @@ module Legion
         return opts if principal_id.nil?
 
         opts.merge(requesting_principal_id: principal_id)
-      rescue StandardError => e
-        handle_exception(e, level: :warn, operation: 'apollo.inject_requesting_principal_id')
-        opts
       end
 
       def not_started_error
         { success: false, error: :not_started }
-      end
-
-      def clear_state
-        @started = false
-        @transport_available = nil
-        @data_available = nil
       end
 
       def register_routes

@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/logging'
-require 'legion/apollo/helpers/gaia_state'
+require 'legion/apollo/messages/publication'
 
 module Legion
   module Apollo
@@ -9,23 +9,30 @@ module Legion
       # Envelope for publishing knowledge writeback events to the Apollo exchange.
       class Writeback
         include Legion::Logging::Helper
+        include Legion::Apollo::Messages::Publication
 
-        ROUTING_KEY = 'apollo.writeback'
-        EXCHANGE    = 'apollo'
+        ROUTING_KEY = 'legion.apollo.writeback.vectorize'
+        STORE_ROUTING_KEY = 'legion.apollo.writeback.store'
+        EXCHANGE = 'legion.apollo'
 
-        def publish(payload:, **)
-          Legion::Apollo::Helpers::GaiaState.check_publication!(payload: payload)
-          # The client also runs offline without the optional legion-transport gem.
-          unless defined?(Legion::Transport)
-            log.warn 'Legion::Apollo::Messages::Writeback skipped because Legion::Transport is unavailable'
-            return
+        private
+
+        def envelope(body:)
+          Legion::Apollo::Messages::Envelope.new(
+            exchange:    Legion::Apollo::Messages::Writeback::EXCHANGE,
+            routing_key: routing_key(body: body),
+            type:        'apollo_writeback',
+            payload:     body,
+            **body.slice(:reply_to, :correlation_id)
+          )
+        end
+
+        def routing_key(body:)
+          if body[:has_embedding] == true || (body[:embedding].is_a?(Array) && body[:embedding].any?)
+            Legion::Apollo::Messages::Writeback::STORE_ROUTING_KEY
+          else
+            Legion::Apollo::Messages::Writeback::ROUTING_KEY
           end
-
-          exchange_name = Legion::Apollo::Messages::Writeback::EXCHANGE
-          exchange = Legion::Transport::Exchange.new(exchange_name, type: :topic, auto_delete: false)
-          routing_key = Legion::Apollo::Messages::Writeback::ROUTING_KEY
-          exchange.publish(payload, routing_key: routing_key)
-          log.info { "Legion::Apollo::Messages::Writeback routing_key=#{routing_key} bytes=#{payload.to_s.bytesize}" }
         end
       end
     end

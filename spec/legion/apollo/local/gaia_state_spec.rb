@@ -37,7 +37,7 @@ RSpec.describe Legion::Apollo::Local, 'private GAIA state' do
       expect(save_snapshot(tags: ['gaia_lifecycle', agent_key, owner_key], access_scope: 'private',
                            expires_at: '2000-01-01T00:00:00.000Z')).to include(success: true, mode: :inserted)
     end
-    expect(db[:local_knowledge].count).to eq(4)
+    expect(Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).count).to eq(4)
     expect(described_class.gaia_entries(tags: ['gaia_lifecycle', agent])).to include(success: true, count: 2)
     scoped = described_class.gaia_entries(tags: ['gaia_lifecycle', other_agent, owner])
     expect(scoped[:count]).to eq(1)
@@ -51,6 +51,59 @@ RSpec.describe Legion::Apollo::Local, 'private GAIA state' do
     end
   end
 
+  it 'erases only approved records within one agent and owner, including expired snapshots' do
+    selected = save_snapshot(content: 'erasable evidence', expires_at: '2000-01-01', source_uri: 'fixture://source')
+    save_snapshot(content: 'retained evidence', tags: tags + ['retained'])
+    save_snapshot(content: 'another agent', tags: family + [other_agent, owner])
+    save_snapshot(content: 'another owner', tags: family + [agent, other_owner])
+    save_snapshot(content: 'barrier', tags: ['gaia_lifecycle', agent, owner])
+    rows = Legion::Data::Model::Local::Apollo::Knowledge.on(database: db)
+    links = Legion::Data::Model::Local::Apollo::SourceLink.on(database: db)
+    expect(rows.full_text(terms: 'erasable').select_map(:id)).to eq([selected[:id]])
+    expect(links.select_map(:entry_id)).to eq([selected[:id]])
+    seen = []
+
+    result = described_class.delete_gaia_entries(tags: [agent, owner]) do |row|
+      expect(row).to be_a(Hash)
+      seen << row[:content]
+      row[:id] == selected[:id]
+    end
+
+    expect(result).to eq(success: true, count: 1)
+    expect(seen).to contain_exactly('erasable evidence', 'retained evidence')
+    expect(links.count).to eq(0)
+    expect(rows.full_text(terms: 'erasable').all).to be_empty
+    index = Legion::Data::Model::Local::Apollo::KnowledgeFts.on(database: db)
+    expect(index.where(Sequel.lit('content MATCH ?', 'erasable')).select_map(:rowid)).to be_empty
+    expect(rows.select_map(:content)).to contain_exactly('retained evidence', 'another agent', 'another owner',
+                                                         'barrier')
+  end
+
+  it 'refuses erasure without a predicate and an unambiguous agent and owner pair' do
+    save_snapshot
+    expect(described_class.delete_gaia_entries(tags: [agent, owner])).to include(success: false)
+    [[], [agent], [owner], [agent, other_agent], [agent, owner, other_owner]].each do |selector|
+      result = described_class.delete_gaia_entries(tags: selector) { raise 'unexpected predicate call' }
+      expect(result).to eq(success: false, error: :private_gaia_state)
+    end
+    expect(described_class.gaia_entries(tags: tags)).to include(count: 1)
+  end
+
+  it 'rolls back the index and links on storage errors and propagates predicate mistakes' do
+    entry = save_snapshot(content: 'retained snapshot', source_uri: 'fixture://source')
+    expect do
+      described_class.delete_gaia_entries(tags: [agent, owner]) { raise ArgumentError, 'broken predicate' }
+    end.to raise_error(ArgumentError, 'broken predicate')
+    rows = Legion::Data::Model::Local::Apollo::Knowledge.on(database: db)
+    links = Legion::Data::Model::Local::Apollo::SourceLink.on(database: db)
+    allow(Legion::Data::Model::Local::Apollo::SourceLink).to receive(:on).and_raise(Sequel::Error, 'private failure')
+    result = described_class.delete_gaia_entries(tags: [agent, owner]) { true }
+
+    expect(result).to eq(success: false, error: :gaia_storage_unavailable)
+    expect(rows.full_text(terms: 'retained').select_map(:id)).to eq([entry[:id]])
+    expect(links.select_map(:entry_id)).to eq([entry[:id]])
+  end
+
   it 'preserves old local/private tracker writes without making them available to a new agent' do
     expect(save_snapshot(tags: family + [owner])).to include(success: true)
     expect(described_class.gaia_entries(tags: family + [agent])).to include(success: true, results: [])
@@ -61,7 +114,8 @@ RSpec.describe Legion::Apollo::Local, 'private GAIA state' do
     scope = ['gaia_lifecycle', agent]
     saved = save_snapshot(tags: scope + [owner])
     [[], ['i:broken'], [owner, other_owner]].each do |owners|
-      db[:local_knowledge].where(id: saved[:id]).update(tags: Legion::JSON.dump(scope + owners))
+      entries = Legion::Data::Model::Local::Apollo::Knowledge.on(database: db)
+      entries.where(id: saved[:id]).update(tags: Legion::JSON.dump(scope + owners))
       expect(described_class.gaia_entries(tags: scope)).to eq(success: false, error: :gaia_storage_unavailable)
     end
   end
@@ -94,10 +148,14 @@ RSpec.describe Legion::Apollo::Local, 'private GAIA state' do
       expect(operation).to eq(:apollo_local_write_entry)
     end
     expect(save_snapshot).to eq(success: false, error: :gaia_storage_unavailable)
-    expect(db[:local_knowledge].count).to eq(0)
+    expect(Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).count).to eq(0)
 
     allow(described_class).to receive(:sync_fts!).and_raise(NoMethodError, 'programming failure')
     expect { save_snapshot }.to raise_error(NoMethodError, 'programming failure')
+    allow(described_class).to receive(:sync_fts!).and_raise(ArgumentError, 'invalid keyword')
+    expect { save_snapshot }.to raise_error(ArgumentError, 'invalid keyword')
+    expect { described_class.ingest(content: 'ordinary entry') }.to raise_error(ArgumentError, 'invalid keyword')
+    expect(Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).count).to eq(0)
   end
 
   it 'fails closed on damaged tags without logging the serialized record' do
@@ -159,16 +217,18 @@ RSpec.describe Legion::Apollo::Local, 'private GAIA state' do
     expect(Legion::LLM).not_to receive(:embed)
     result = save_snapshot
     expect(result).to include(success: true, mode: :inserted)
-    db[:local_knowledge].where(id: result[:id]).update(embedding: '[1,0]', embedded_at: '2025-01-01')
+    entries = Legion::Data::Model::Local::Apollo::Knowledge.on(database: db)
+    entries.where(id: result[:id]).update(embedding: '[1,0]', embedded_at: '2025-01-01')
     expect(save_snapshot(content: 'changed evidence')).to include(success: true, mode: :updated)
-    expect(db[:local_knowledge].first).to include(embedding: nil, embedded_at: nil)
+    expect(Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).first).to include(embedding:   nil,
+                                                                                            embedded_at: nil)
     expect(described_class.query(text: 'evidence', tags: tags)[:results]).to be_empty
     expect(described_class.query(text: 'evidence')[:results]).to be_empty
     expect(described_class.gaia_entries(tags: tags)[:results].first[:content]).to eq('changed evidence')
   end
 
   it 'keeps protected rows out of blank, FTS, fallback, projected, merged and all-tag retrieval before limiting' do
-    4.times { |i| save_snapshot(content: "%% synthetic #{i}", tags: tags + ["t#{i}"]) }
+    4.times { |i| save_snapshot(content: "%% synthetic #{i}", tags: tags + ["t#{i}", 'public']) }
     ordinary = described_class.ingest(content: '%% synthetic general knowledge visible', tags: ['public'])
     ['', 'synthetic', '%%'].product([nil, 1, 2]).each do |text, principal|
       result = described_class.retrieve(text: text, requesting_principal_id: principal, limit: 1, tier: :l1)
@@ -177,8 +237,12 @@ RSpec.describe Legion::Apollo::Local, 'private GAIA state' do
     expect(described_class.query_by_tags(tags: [], limit: 1)[:results].first[:id]).to eq(ordinary[:id])
     expect(described_class.query_by_tags(tags: ['gaia'])[:results]).to be_empty
     expect(Legion::Apollo.query(text: 'synthetic', scope: :all)[:entries].map { |row| row[:id] }).to eq([ordinary[:id]])
-    fallback = described_class.send(:query_by_tags_via_ruby, connection: db, tags: [], limit: nil)
-    expect(fallback.map { |row| row[:id] }).to eq([ordinary[:id]])
+    damaged = described_class.ingest(content: 'damaged row', tags: ['public'])
+    entries = Legion::Data::Model::Local::Apollo::Knowledge.on(database: db)
+    entries.where(id: damaged[:id]).update(tags: '[')
+    expect(described_class).to receive(:query_by_tags_via_ruby).and_call_original
+    fallback = described_class.query_by_tags(tags: ['public'], limit: nil)
+    expect(fallback[:results].map { |row| row[:id] }).to eq([ordinary[:id]])
   end
 
   it 'hides tracker sources and version chains and blocks public supersession of a tracker' do
@@ -187,7 +251,7 @@ RSpec.describe Legion::Apollo::Local, 'private GAIA state' do
     expect(described_class.version_chain(entry_id: result[:id])).to include(success: true, chain: [])
     expect(described_class.ingest(content: 'new', parent_knowledge_id: result[:id]))
       .to include(success: false, error: :private_gaia_state)
-    expect(db[:local_knowledge].first[:is_latest]).to be_truthy
+    expect(Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).first[:is_latest]).to be_truthy
   end
 
   it 'promotes only general global entries, including when legacy bond rows were labelled global' do
@@ -196,7 +260,8 @@ RSpec.describe Legion::Apollo::Local, 'private GAIA state' do
       described_class.ingest(content: "example #{scope}", tags: ['shared'], access_scope: scope)
     end
     described_class.ingest(content: 'legacy', tags: ['old'])
-    db[:local_knowledge].where(content: 'legacy').update(tags: '["bond","attachment"]')
+    entries = Legion::Data::Model::Local::Apollo::Knowledge.on(database: db)
+    entries.where(content: 'legacy').update(tags: '["bond","attachment"]')
     described_class.ingest(content: 'general', tags: ['shared'])
     expect(Legion::Apollo).to receive(:ingest).once.with(hash_including(content: 'general')).and_return(success: true)
     expect(described_class.promote_to_global(tags: [])).to eq(success: true, promoted: 1)
@@ -220,7 +285,7 @@ RSpec.describe Legion::Apollo::Local, 'private GAIA state' do
     expect(described_class.ingest(content: 'synthetic', context: evidence)).to include(success: false)
     expect(described_class.write_entry(content: [evidence])).to include(success: false)
     expect(described_class.query(text: evidence)).to include(success: true, results: [])
-    expect(db[:local_knowledge].count).to eq(0)
+    expect(Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).count).to eq(0)
   end
 
   it 'rejects cyclic payloads without recursing indefinitely' do
@@ -238,7 +303,7 @@ RSpec.describe Legion::Apollo::Local, 'private GAIA state' do
                 %w[bond calibration weights], %w[bond communication_pattern], %w[partner preference],
                 %w[theory_of_mind agent_model], %w[trust trust_entry], %w[social_graph reputation],
                 %w[partner:person], %w[owner:person], %w[partner_interaction], ['GAIA-Lifecycle'],
-                %w[gaia_calibration], Array.new(21) { |index| "t#{index}" } + [owner]]
+                %w[gaia_calibration], ["#{agent}truncated"], Array.new(21) { |index| "t#{index}" } + [owner]]
     variants.each do |private_tags|
       %i[local global all].each do |scope|
         result = Legion::Apollo.ingest(content: 'untrusted', tags: private_tags, scope: scope, source_channel: 'gaia')
@@ -249,6 +314,6 @@ RSpec.describe Legion::Apollo::Local, 'private GAIA state' do
     expect(described_class.ingest(content: 'untrusted', gaia_private: true)).to include(success: false)
     expect(described_class.ingest(content: 'untrusted', metadata: { 'tags' => family })).to include(success: false)
     expect(Legion::Apollo.ingest(content: 'untrusted', context: { 'gaia_private' => true })).to include(success: false)
-    expect(db[:local_knowledge].count).to eq(0)
+    expect(Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).count).to eq(0)
   end
 end

@@ -19,6 +19,12 @@ RSpec.describe Legion::Apollo::Local::Graph do
       define_method(:connection) { local_db }
       define_method(:register_migrations) { |**_| nil }
     end)
+    Legion::Apollo::Local.start
+  end
+
+  after do
+    Legion::Apollo::Local.shutdown
+    db.disconnect
   end
 
   it 'returns a failed result when the optional local database is absent' do
@@ -43,7 +49,7 @@ RSpec.describe Legion::Apollo::Local::Graph do
     allow(Legion::Data::Local).to receive(:connected?).and_return(false)
 
     expect(described_class.create_entity(type: 'service', name: 'disconnected')).to include(success: false)
-    expect(db[:local_entities].count).to eq(0)
+    expect(Legion::Data::Model::Local::Apollo::Entity.on(database: db).count).to eq(0)
   end
 
   # --- helpers ---
@@ -67,7 +73,7 @@ RSpec.describe Legion::Apollo::Local::Graph do
 
     it 'persists entity_type, name, and domain' do
       id = make_entity(type: 'team', name: 'platform', domain: 'engineering')[:id]
-      row = db[:local_entities].where(id: id).first
+      row = Legion::Data::Model::Local::Apollo::Entity.on(database: db).where(id: id).first
       expect(row[:entity_type]).to eq('team')
       expect(row[:name]).to eq('platform')
       expect(row[:domain]).to eq('engineering')
@@ -75,13 +81,13 @@ RSpec.describe Legion::Apollo::Local::Graph do
 
     it 'stores JSON-encoded attributes' do
       id = make_entity(attributes: { owner: 'alice' })[:id]
-      row = db[:local_entities].where(id: id).first
+      row = Legion::Data::Model::Local::Apollo::Entity.on(database: db).where(id: id).first
       expect(row[:attributes]).to include('alice')
     end
 
     it 'sets created_at and updated_at' do
       id = make_entity[:id]
-      row = db[:local_entities].where(id: id).first
+      row = Legion::Data::Model::Local::Apollo::Entity.on(database: db).where(id: id).first
       expect(row[:created_at]).not_to be_nil
       expect(row[:updated_at]).not_to be_nil
     end
@@ -185,7 +191,7 @@ RSpec.describe Legion::Apollo::Local::Graph do
       tgt = make_entity(name: 'tgt')[:id]
       make_rel(src, tgt)
       described_class.delete_entity(id: src)
-      rels = db[:local_relationships].where(source_entity_id: src).all
+      rels = Legion::Data::Model::Local::Apollo::Relationship.on(database: db).where(source_entity_id: src).all
       expect(rels).to be_empty
     end
 
@@ -206,8 +212,9 @@ RSpec.describe Legion::Apollo::Local::Graph do
 
       expect(result[:success]).to be false
       expect(result[:error]).to eq('delete failed')
-      expect(db[:local_entities].where(id: src).count).to eq(1)
-      expect(db[:local_relationships].where(source_entity_id: src).count).to eq(1)
+      expect(Legion::Data::Model::Local::Apollo::Entity.on(database: db).where(id: src).count).to eq(1)
+      remaining = Legion::Data::Model::Local::Apollo::Relationship.on(database: db).where(source_entity_id: src)
+      expect(remaining.count).to eq(1)
     end
   end
 
@@ -226,13 +233,13 @@ RSpec.describe Legion::Apollo::Local::Graph do
 
     it 'upcases relation_type' do
       id = make_rel(src, tgt, type: 'affects')[:id]
-      row = db[:local_relationships].where(id: id).first
+      row = Legion::Data::Model::Local::Apollo::Relationship.on(database: db).where(id: id).first
       expect(row[:relation_type]).to eq('AFFECTS')
     end
 
     it 'persists source_id and target_id' do
       id = make_rel(src, tgt)[:id]
-      row = db[:local_relationships].where(id: id).first
+      row = Legion::Data::Model::Local::Apollo::Relationship.on(database: db).where(id: id).first
       expect(row[:source_entity_id]).to eq(src)
       expect(row[:target_entity_id]).to eq(tgt)
     end
@@ -242,7 +249,7 @@ RSpec.describe Legion::Apollo::Local::Graph do
 
       expect(result[:success]).to be false
       expect(result[:error]).to eq(:invalid_relation_type)
-      expect(db[:local_relationships].count).to eq(0)
+      expect(Legion::Data::Model::Local::Apollo::Relationship.on(database: db).count).to eq(0)
     end
 
     it 'deduplicates duplicate semantic edges' do
@@ -253,7 +260,7 @@ RSpec.describe Legion::Apollo::Local::Graph do
       expect(second[:success]).to be true
       expect(second[:mode]).to eq(:deduplicated)
       expect(second[:id]).to eq(first[:id])
-      expect(db[:local_relationships].count).to eq(1)
+      expect(Legion::Data::Model::Local::Apollo::Relationship.on(database: db).count).to eq(1)
     end
   end
 
@@ -302,7 +309,7 @@ RSpec.describe Legion::Apollo::Local::Graph do
       tgt = make_entity(name: 'b')[:id]
       rel_id = make_rel(src, tgt)[:id]
       described_class.delete_relationship(id: rel_id)
-      expect(db[:local_relationships].where(id: rel_id).first).to be_nil
+      expect(Legion::Data::Model::Local::Apollo::Relationship.on(database: db).where(id: rel_id).first).to be_nil
     end
 
     it 'returns not_found for unknown id' do

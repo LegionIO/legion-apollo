@@ -73,7 +73,7 @@ RSpec.describe Legion::Apollo::Local::Reference do
 
   it 'rejects excessive, control, empty or malformed bytes without trying to open a path' do
     expect(File).not_to receive(:read)
-    ["\xFF".b, ' ', "abc\0", 'x' * (Legion::Apollo::Local::Reference::MAX_BYTES + 1)].each do |text|
+    ["\xFF".b, ' ', "abc\0", 'x' * (Legion::Apollo::Settings::MAX_REFERENCE_BYTES + 1)].each do |text|
       expect(approve(content: text, sha256: Digest::SHA256.hexdigest(text))).to be_nil
     end
   end

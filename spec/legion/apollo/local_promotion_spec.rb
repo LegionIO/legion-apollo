@@ -27,13 +27,13 @@ RSpec.describe Legion::Apollo::Local do
           define_method(:connection) { local_db }
           define_method(:register_migrations) { |**_| nil }
         end)
-        allow(described_class).to receive(:started?).and_return(true)
-        Sequel::Migrator.run(local_db, described_class::MIGRATION_PATH)
+        Sequel::Migrator.run(local_db, Legion::Apollo::Local::MIGRATION_PATH)
+        described_class.start
 
         now = Time.now.utc.strftime('%Y-%m-%dT%H:%M:%S.%LZ')
         expires_at = (Time.now.utc + 3600).strftime('%Y-%m-%dT%H:%M:%S.%LZ')
 
-        db[:local_knowledge].insert(
+        Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).insert(
           content:      'unrelated first row',
           content_hash: 'hash-unrelated',
           tags:         '["other"]',
@@ -42,7 +42,7 @@ RSpec.describe Legion::Apollo::Local do
           created_at:   now,
           updated_at:   now
         )
-        db[:local_knowledge].insert(
+        Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).insert(
           content:      'matching row one',
           content_hash: 'hash-match-1',
           tags:         '["sensor","calibration","weights"]',
@@ -51,7 +51,7 @@ RSpec.describe Legion::Apollo::Local do
           created_at:   now,
           updated_at:   now
         )
-        db[:local_knowledge].insert(
+        Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).insert(
           content:      'matching row two',
           content_hash: 'hash-match-2',
           tags:         '["sensor","calibration","second"]',
@@ -60,6 +60,11 @@ RSpec.describe Legion::Apollo::Local do
           created_at:   now,
           updated_at:   now
         )
+      end
+
+      after do
+        described_class.shutdown
+        db.disconnect
       end
 
       it 'filters by tag intersection' do
@@ -99,13 +104,16 @@ RSpec.describe Legion::Apollo::Local do
       end
 
       it 'falls back to Ruby filtering for SQL compatibility errors while the DB is usable' do
-        allow(db).to receive(:[]).and_raise(Sequel::DatabaseError, 'json_each unavailable')
-        allow(described_class).to receive(:query_by_tags_via_ruby).and_return([{ content: 'fallback row' }])
+        allow(described_class).to receive(:query_by_tags_via_ruby).and_call_original
+        # SQLite's json_each raises on malformed JSON. Exercise the actual
+        # compatibility path and prove it excludes damaged rows.
+        Legion::Data::Model::Local::Apollo::Knowledge.on(database: db)
+                                                     .where(content: 'unrelated first row').update(tags: '[')
 
         result = described_class.query_by_tags(tags: %w[sensor calibration])
 
         expect(result[:success]).to be true
-        expect(result[:results]).to eq([{ content: 'fallback row' }])
+        expect(result[:results].map { |row| row[:content] }).to contain_exactly('matching row one', 'matching row two')
         expect(described_class).to have_received(:query_by_tags_via_ruby).with(
           connection: db,
           tags:       %w[sensor calibration],
@@ -165,15 +173,17 @@ RSpec.describe Legion::Apollo::Local do
       let(:db) { Sequel.sqlite }
 
       before do
-        local_db = db
-        stub_const('Legion::Data::Local', Module.new do
-          extend self
-
-          define_method(:connected?) { true }
-          define_method(:connection) { local_db }
-        end)
+        allow(Legion::Data::Local).to receive_messages(connected?: true, connection: db, register_migrations: nil)
+        Sequel::Migrator.run(db, Legion::Apollo::Local::MIGRATION_PATH)
+        described_class.start
         allow(described_class).to receive(:started?).and_return(true, true, false)
-        allow(db).to receive(:[]).and_raise(Sequel::DatabaseConnectionError, 'closed')
+        allow(Legion::Data::Model::Local::Apollo::Knowledge).to receive(:on)
+          .and_raise(Sequel::DatabaseConnectionError, 'closed')
+      end
+
+      after do
+        described_class.shutdown
+        db.disconnect
       end
 
       it 'does not fall back to Ruby filtering' do

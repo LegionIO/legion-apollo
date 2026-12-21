@@ -1,51 +1,36 @@
 # frozen_string_literal: true
 
 require 'legion/logging'
+require 'legion/settings'
 
 module Legion
   module Apollo
     module Helpers
-      # Pure-function tag normalization: lowercase, strip invalid chars, dedup, truncate.
+      # Normalize tags before enforcing the configured limit and storage ceiling.
       module TagNormalizer
-        extend Legion::Logging::Helper
+        include Legion::Logging::Helper
+
+        module_function
 
         MAX_TAG_LENGTH = 64
         MAX_TAGS       = 20
 
-        module_function
-
-        def normalize(tags) # rubocop:disable Metrics/MethodLength
+        def normalize(tags:, **)
           return [] unless tags.is_a?(Array)
 
           tags
-            .map { |t| normalize_one(t) }
+            .map { |tag| normalize_one(tag: tag) }
             .compact
             .uniq
-            .first(MAX_TAGS)
-        rescue StandardError => e
-          handle_exception(
-            e,
-            level:     :debug,
-            operation: 'apollo.helpers.tag_normalizer.normalize',
-            tag_count: Array(tags).size
-          )
-          []
+            .first([Legion::Settings[:apollo][:max_tags], MAX_TAGS].min)
         end
 
-        def normalize_one(tag) # rubocop:disable Metrics/MethodLength
+        def normalize_one(tag:, **)
           return nil if tag.nil?
 
-          normalized = tag.to_s.strip.downcase.gsub(/[^a-z0-9_:-]/, '_').squeeze('_')
+          normalized = tag.to_s.scrub('').strip.downcase.gsub(/[^a-z0-9_:-]/, '_').squeeze('_')
           normalized = normalized[0, MAX_TAG_LENGTH] if normalized.length > MAX_TAG_LENGTH
           normalized.empty? ? nil : normalized
-        rescue StandardError => e
-          handle_exception(
-            e,
-            level:     :debug,
-            operation: 'apollo.helpers.tag_normalizer.normalize_one',
-            tag_class: tag.class.to_s
-          )
-          nil
         end
       end
     end

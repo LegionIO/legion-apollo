@@ -30,7 +30,7 @@ RSpec.describe 'Apollo::Local tiered retrieval' do
     Legion::Apollo::Local.ingest(content: alpha_content, tags: %w[test])
 
     now = Time.now.utc.strftime('%Y-%m-%dT%H:%M:%S.%LZ')
-    local_db[:local_knowledge].where(content: alpha_content).update(
+    Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).where(content: alpha_content).update(
       summary_l0:      'Short summary',
       summary_l1:      'Medium paragraph summary of the content',
       knowledge_tier:  'L0',

@@ -1,12 +1,18 @@
 # frozen_string_literal: true
 
+require 'legion/logging/helper'
+
 module Legion
   module Apollo
     # Default configuration values for the Apollo client.
     module Settings
       MAX_REFERENCE_BYTES = 262_144
 
-      def self.default
+      class << self
+        include Legion::Logging::Helper
+      end
+
+      def self.default(**)
         {
           enabled:        true,
           max_tags:       20,
@@ -18,7 +24,7 @@ module Legion
         }
       end
 
-      def self.local_defaults
+      def self.local_defaults(**)
         {
           enabled:                  true,
           retention_years:          5,
@@ -39,7 +45,7 @@ module Legion
       end
       private_class_method :local_query_defaults
 
-      def self.versioning_defaults
+      def self.versioning_defaults(**)
         {
           enabled:                true,
           supersession_threshold: 0.85,
@@ -47,7 +53,7 @@ module Legion
         }
       end
 
-      def self.expiry_defaults
+      def self.expiry_defaults(**)
         {
           enabled:            true,
           sweep_interval:     3600,
