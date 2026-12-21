@@ -24,6 +24,17 @@ RSpec.describe Legion::Apollo::Helpers::Similarity do
   end
 
   describe '.classify_match' do
+    it 'applies live thresholds at their inclusive lower bounds' do
+      thresholds = { exact: 0.99, high: 0.96, corroboration: 0.90, related: 0 }
+      Legion::Settings.with_overlay(apollo: { similarity: thresholds }) do
+        expect(described_class.classify_match(similarity: 0.99)).to eq(:exact)
+        expect(described_class.classify_match(similarity: 0.96)).to eq(:high)
+        expect(described_class.classify_match(similarity: 0.90)).to eq(:corroboration)
+        expect(described_class.classify_match(similarity: 0)).to eq(:related)
+      end
+      expect(described_class.classify_match(similarity: 0.96)).to eq(:exact)
+    end
+
     it 'classifies exact match' do
       expect(described_class.classify_match(similarity: 0.96)).to eq(:exact)
     end

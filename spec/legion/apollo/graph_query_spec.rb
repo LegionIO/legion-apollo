@@ -70,6 +70,25 @@ RSpec.describe 'Legion::Apollo.graph_query' do
     expect(node_ids).not_to include(tgt2)
   end
 
+  it 'uses the live graph depth and entity limit for public and local calls' do
+    first = make_entity(name: 'first')
+    second = make_entity(name: 'next')
+    third = make_entity(name: 'next')
+    make_rel(first, second)
+    make_rel(second, third)
+    graph = Legion::Apollo::Local::Graph
+
+    Legion::Settings.with_overlay(apollo: { local: { graph: { default_depth: 1, entity_limit: 0 } } }) do
+      expect(Legion::Apollo.graph_query(entity_id: first)[:count]).to eq(2)
+      expect(graph.traverse(entity_id: first)[:count]).to eq(2)
+      expect(graph.traverse(entity_id: first, depth: 0)[:count]).to eq(1)
+      expect(graph.find_entities_by_type(type: 'service')[:count]).to eq(0)
+      expect(graph.find_entities_by_name(name: 'next')[:count]).to eq(0)
+      expect(graph.find_entities_by_name(name: 'next', limit: 1)[:count]).to eq(1)
+    end
+    expect(Legion::Apollo.graph_query(entity_id: first)[:count]).to eq(3)
+  end
+
   it 'passes direction through' do
     parent = make_entity(name: 'parent')
     child  = make_entity(name: 'child')

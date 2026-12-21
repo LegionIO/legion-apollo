@@ -112,13 +112,9 @@ module Legion
           end
           log.debug { "Legion::Apollo::Local query limit=#{limit} min_confidence=#{min_confidence} tags=#{tags.size}" }
 
-          include_inferences = opts.fetch(:include_inferences, true)
-          include_history = opts.fetch(:include_history, false)
+          filters = opts.merge(as_of: as_of, requesting_principal_id: requesting_principal_id)
           candidates = fts_search(text, as_of: as_of) do |dataset|
-            filter_candidates(dataset.lazy, min_confidence: min_confidence, tags: tags,
-                                            options: { include_inferences: include_inferences,
-                                                       include_history: include_history, as_of: as_of,
-                                                       requesting_principal_id: requesting_principal_id })
+            filter_candidates(dataset.lazy, min_confidence: min_confidence, tags: tags, options: filters)
               .take(limit * multiplier).force
           end
           ranked_results(text: text, candidates: candidates, limit: limit, tier: opts[:tier])
@@ -539,7 +535,8 @@ module Legion
 
         def build_ingest_row(content:, raw_content:, hash:, tags:, **opts) # rubocop:disable Metrics/MethodLength
           is_inference = opts[:is_inference] == true
-          default_confidence = is_inference ? Legion::Apollo::Helpers::Confidence::INITIAL_INFERENCE_CONFIDENCE : 1.0
+          local = Legion::Settings[:apollo][:local]
+          default_confidence = is_inference ? local[:inference_confidence] : local[:default_confidence]
           ingest_metadata_columns(
             content:            content,
             raw_content:        raw_content,
@@ -610,8 +607,9 @@ module Legion
 
         def create_source_link(connection:, entry_id:, opts:)
           source = opts.slice(:source_uri, :source_hash, :extraction_method)
+          relevance = opts[:relevance_score] || Legion::Settings[:apollo][:local][:default_relevance_score]
           Legion::Data::Model::Local::Apollo::SourceLink.on(database: connection).insert(
-            source.merge(entry_id: entry_id, relevance_score: opts[:relevance_score] || 1.0,
+            source.merge(entry_id: entry_id, relevance_score: relevance,
                          created_at: Time.now.utc.strftime('%Y-%m-%dT%H:%M:%S.%LZ'))
           )
         rescue Sequel::Error => e
@@ -719,8 +717,8 @@ module Legion
         end
 
         def filter_candidates(candidates, min_confidence:, tags:, options: {}) # rubocop:disable Metrics/CyclomaticComplexity,Metrics/PerceivedComplexity,Metrics/MethodLength,Metrics/AbcSize
-          include_inferences = options.fetch(:include_inferences, true)
-          include_history = options.fetch(:include_history, false)
+          include_inferences = options.fetch(:include_inferences) { Legion::Settings[:apollo][:local][:include_inferences] }
+          include_history = options.fetch(:include_history) { Legion::Settings[:apollo][:local][:include_history] }
           as_of = options[:as_of]
           candidates = candidates.select { |c| (c[:confidence] || 0) >= min_confidence }
           candidates = candidates.reject { |row| Legion::Apollo::Helpers::GaiaState.protected_row?(row: row) }
@@ -893,14 +891,15 @@ module Legion
         end
 
         def project_tier(entry, tier) # rubocop:disable Metrics/MethodLength
+          lengths = Legion::Settings[:apollo][:local][:summary_length]
           case tier
           when :l0
             entry.slice(:id, :content_hash, :confidence, :tags, :source_channel, :is_inference, :is_latest).merge(
-              summary: entry[:summary_l0] || entry[:content]&.slice(0, 200)
+              summary: entry[:summary_l0] || entry[:content]&.slice(0, lengths[:l0])
             )
           when :l1
             entry.slice(:id, :content_hash, :confidence, :tags, :source_channel, :is_inference, :is_latest).merge(
-              summary: entry[:summary_l1] || entry[:content]&.slice(0, 1000)
+              summary: entry[:summary_l1] || entry[:content]&.slice(0, lengths[:l1])
             )
           else
             entry

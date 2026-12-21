@@ -58,6 +58,14 @@ RSpec.describe Legion::Apollo::Local::Reference do
     expect(approve).to be_nil
   end
 
+  it 'leaves partial host settings unchanged when approving before startup' do
+    Legion::Settings.reset!
+    Legion::Settings.merge_settings(:apollo, { local: { enabled: false } })
+    expect(Legion::Settings).not_to receive(:register_library)
+    expect(approve).to be_a(described_class)
+    expect(Legion::Settings[:apollo]).to eq(local: { enabled: false })
+  end
+
   it 'keeps a frozen copy and cannot be retargeted to another principal or project' do
     original = content.dup
     expect(grant).to be_frozen

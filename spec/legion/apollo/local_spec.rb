@@ -44,6 +44,18 @@ RSpec.describe Legion::Apollo::Local do
         expect(Legion::Settings[:apollo][:local]).to include(default_limit: 2, retention_years: 5)
       end
 
+      it 'merges partial nested settings while preserving explicit false and zero values' do
+        Legion::Settings.reset!
+        local = { include_inferences: false, graph: { entity_limit: 0 } }
+        Legion::Settings.merge_settings(:apollo, { local: local, confidence: { write_gate: 0 } })
+        described_class.start
+        expect(Legion::Settings[:apollo][:local][:graph]).to include(default_depth: 3, entity_limit: 0)
+        expect(Legion::Settings[:apollo][:confidence]).to include(write_gate: 0, high: 0.8)
+        described_class.ingest(content: 'Assumption', is_inference: true)
+        expect(described_class.query(text: 'Assumption')[:results]).to be_empty
+        expect(described_class.query(text: 'Assumption', include_inferences: true)[:count]).to eq(1)
+      end
+
       it 'shuts down cleanly' do
         described_class.start
         described_class.shutdown

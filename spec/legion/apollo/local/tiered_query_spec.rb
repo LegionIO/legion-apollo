@@ -95,4 +95,13 @@ RSpec.describe 'Apollo::Local tiered retrieval' do
     expect(result[:results].first[:content]).to eq(alpha_content)
     expect(result[:tier]).to eq(:l2)
   end
+
+  it 'applies tier lengths only to summaries generated from content' do
+    Legion::Apollo::Local.ingest(content: 'Shortened document')
+    Legion::Settings.with_overlay(apollo: { local: { summary_length: { l0: 0, l1: 5 } } }) do
+      expect(Legion::Apollo::Local.query(text: 'document', tier: :l0)[:results].first[:summary]).to eq('')
+      expect(Legion::Apollo::Local.query(text: 'document', tier: :l1)[:results].first[:summary]).to eq('Short')
+      expect(Legion::Apollo::Local.query(text: 'alpha', tier: :l0)[:results].first[:summary]).to eq('Short summary')
+    end
+  end
 end

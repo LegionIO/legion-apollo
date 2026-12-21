@@ -2,6 +2,7 @@
 
 require 'legion/logging'
 require 'legion/settings'
+require 'legion/apollo/settings'
 
 module Legion
   module Apollo
@@ -13,7 +14,6 @@ module Legion
         module_function
 
         MAX_TAG_LENGTH = 64
-        MAX_TAGS       = 20
 
         def normalize(tags:, **)
           return [] unless tags.is_a?(Array)
@@ -22,7 +22,7 @@ module Legion
             .map { |tag| normalize_one(tag: tag) }
             .compact
             .uniq
-            .first([Legion::Settings[:apollo][:max_tags], MAX_TAGS].min)
+            .first([Legion::Settings[:apollo][:max_tags], Legion::Apollo::Settings::MAX_TAGS].min)
         end
 
         def normalize_one(tag:, **)

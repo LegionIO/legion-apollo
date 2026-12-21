@@ -99,6 +99,16 @@ RSpec.describe Legion::Apollo::Routes do
   end
 
   describe 'POST /api/apollo/query' do
+    it 'forwards explicit query flags without replacing local settings when omitted' do
+      allow(Legion::Apollo).to receive(:query).and_return(success: true, entries: [])
+      call_route(:post, '/api/apollo/query', body: { query: 'default' })
+      call_route(:post, '/api/apollo/query',
+                 body: { query: 'explicit', include_inferences: false, include_history: true })
+      expect(Legion::Apollo).to have_received(:query).with(hash_not_including(:include_inferences, :include_history))
+      expect(Legion::Apollo).to have_received(:query).with(hash_including(include_inferences: false,
+                                                                          include_history:    true))
+    end
+
     it 'delegates to Legion::Apollo.query and returns 200 on success' do
       allow(Legion::Apollo).to receive(:query).and_return({ success: true, entries: [], count: 0 })
 
@@ -175,6 +185,17 @@ RSpec.describe Legion::Apollo::Routes do
 
       expect(Legion::Apollo).to have_received(:ingest).with(hash_not_including(:raw_content))
     end
+  end
+
+  it 'leaves the related-entries depth with the owning runner unless the request specifies it' do
+    stub_const('Legion::Extensions::Apollo::Runners::Knowledge', Module.new)
+    Legion::Settings.loader.settings[:data] = { connected: true }
+    runner = Legion::Extensions::Apollo::Runners::Knowledge
+    allow(runner).to receive(:related_entries).and_return(success: true, entries: [])
+    call_route(:get, '/api/apollo/entries/:id/related', params: { id: '1' })
+    call_route(:get, '/api/apollo/entries/:id/related', params: { id: '1', depth: '0' })
+    expect(runner).to have_received(:related_entries).with(entry_id: 1, relation_types: nil)
+    expect(runner).to have_received(:related_entries).with(entry_id: 1, relation_types: nil, depth: 0)
   end
 
   describe 'apollo_status_code mapping' do

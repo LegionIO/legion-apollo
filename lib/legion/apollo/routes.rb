@@ -62,18 +62,17 @@ module Legion
             halt 403, json_error('private_gaia_state', 'GAIA state is not public knowledge', status_code: 403)
           end
           result = Legion::Apollo.query(
-            text:               body[:query],
-            limit:              body[:limit] || Legion::Settings[:apollo][:default_limit],
-            min_confidence:     body[:min_confidence],
-            status:             body[:status] || [:confirmed],
-            tags:               body[:tags],
-            domain:             body[:domain],
-            agent_id:           body[:agent_id] || 'api',
-            scope:              normalize_scope(scope: body[:scope]),
-            tier:               body[:tier]&.to_sym,
-            as_of:              body[:as_of],
-            include_inferences: body.fetch(:include_inferences, true),
-            include_history:    body.fetch(:include_history, false)
+            text:           body[:query],
+            limit:          body[:limit] || Legion::Settings[:apollo][:default_limit],
+            min_confidence: body[:min_confidence],
+            status:         body[:status] || [:confirmed],
+            tags:           body[:tags],
+            domain:         body[:domain],
+            agent_id:       body[:agent_id] || 'api',
+            scope:          normalize_scope(scope: body[:scope]),
+            tier:           body[:tier]&.to_sym,
+            as_of:          body[:as_of],
+            **body.slice(:include_inferences, :include_history)
           )
           json_response(result, status_code: apollo_status_code(result: result))
         end
@@ -120,11 +119,10 @@ module Legion
         app.get '/api/apollo/entries/:id/related' do
           halt 503, json_error('apollo_unavailable', 'apollo is not available', status_code: 503) unless apollo_loaded?
 
-          result = Legion::Extensions::Apollo::Runners::Knowledge.related_entries(
-            entry_id:       params[:id].to_i,
-            relation_types: params[:relation_types]&.split(','),
-            depth:          (params[:depth] || 2).to_i
-          )
+          filters = { relation_types: params[:relation_types]&.split(',') }
+          depth = params[:depth]
+          filters[:depth] = depth.to_i if depth
+          result = Legion::Extensions::Apollo::Runners::Knowledge.related_entries(entry_id: params[:id].to_i, **filters)
           json_response(result)
         end
       end

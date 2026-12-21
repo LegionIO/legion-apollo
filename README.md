@@ -120,13 +120,37 @@ can already read the application's memory.
     "default_limit": 5,
     "min_confidence": 0.3,
     "max_tags": 20,
+    "confidence": {
+      "missing": 0.5,
+      "write_gate": 0.3,
+      "high": 0.8
+    },
+    "similarity": {
+      "exact": 0.95,
+      "high": 0.85,
+      "corroboration": 0.75,
+      "related": 0.5
+    },
     "versioning": {
       "max_chain_depth": 50
     },
     "local": {
       "enabled": true,
       "retention_years": 5,
+      "default_confidence": 1.0,
+      "inference_confidence": 0.35,
+      "default_relevance_score": 1.0,
       "default_query_scope": "all",
+      "include_inferences": true,
+      "include_history": false,
+      "graph": {
+        "default_depth": 3,
+        "entity_limit": 50
+      },
+      "summary_length": {
+        "l0": 200,
+        "l1": 1000
+      },
       "default_limit": 5,
       "tag_query_limit": 50,
       "promotion_min_confidence": 0.6,
@@ -145,8 +169,19 @@ use `apollo.local.default_limit` for text queries and retrieval. An explicit
 
 `Legion::Apollo::Runners::Request.retrieve` uses `apollo.local.default_query_scope` unless the caller provides a scope. The public client defaults to `:global`.
 
+Partial overrides retain the other defaults. Apollo reads the current settings
+for each operation. `confidence.missing` supplies a missing score when normalizing
+results. The `write_gate` and `high` thresholds control the confidence predicates.
+The similarity thresholds are inclusive lower bounds in descending order.
+An operator can lower `max_tags` from the fixed ceiling of 20. Tracker ownership
+tags must remain complete regardless of the public tag limit.
+
 | Local operation | Setting | Effect |
 | --- | --- | --- |
+| Ingest | `apollo.local.default_confidence`, `inference_confidence`, `default_relevance_score` | Initial scores for ordinary entries, inferred entries and source links. Caller-supplied scores take precedence. |
+| Query | `apollo.local.include_inferences`, `include_history` | Include inferred knowledge or prior revisions unless the request specifies a value. |
+| Tier projection | `apollo.local.summary_length.l0`, `l1` | Character counts for excerpts when the stored summary is absent. |
+| Graph | `apollo.local.graph.default_depth`, `entity_limit` | Traversal hops and maximum results per name or type lookup. Zero hops returns the starting entity. Traversal stops at ten hops. |
 | `query_by_tags` | `apollo.local.tag_query_limit` | Nonnegative number of visible matching rows. Pass `limit: nil` explicitly for all matches. GAIA recovery reads all relevant lifecycle records independently. |
 | `promote_to_global` | `apollo.local.promotion_min_confidence` | Minimum confidence for globally shareable rows in a tag query. Override with `min_confidence:`. |
 | `version_chain` | `apollo.versioning.max_chain_depth` | Number of revisions to read, including the starting revision. Override with `max_depth:`. Historical queries retain their own filters. |

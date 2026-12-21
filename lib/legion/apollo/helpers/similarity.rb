@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/logging'
+require 'legion/settings'
 
 module Legion
   module Apollo
@@ -10,11 +11,6 @@ module Legion
         include Legion::Logging::Helper
 
         module_function
-
-        EXACT_MATCH_THRESHOLD     = 0.95
-        HIGH_SIMILARITY_THRESHOLD = 0.85
-        CORROBORATION_THRESHOLD   = 0.75
-        RELATED_THRESHOLD         = 0.5
 
         def cosine_similarity(vec_a:, vec_b:, **) # rubocop:disable Metrics/MethodLength,Metrics/AbcSize
           return 0.0 if vec_a.nil? || vec_b.nil? || vec_a.empty? || vec_b.empty?
@@ -37,11 +33,12 @@ module Legion
         end
 
         def classify_match(similarity:, **)
+          thresholds = Legion::Settings[:apollo][:similarity]
           case similarity
-          when EXACT_MATCH_THRESHOLD..1.0                          then :exact
-          when HIGH_SIMILARITY_THRESHOLD...EXACT_MATCH_THRESHOLD   then :high
-          when CORROBORATION_THRESHOLD...HIGH_SIMILARITY_THRESHOLD  then :corroboration
-          when RELATED_THRESHOLD...CORROBORATION_THRESHOLD          then :related
+          when thresholds[:exact]..1.0 then :exact
+          when thresholds[:high]...thresholds[:exact] then :high
+          when thresholds[:corroboration]...thresholds[:high] then :corroboration
+          when thresholds[:related]...thresholds[:corroboration] then :related
           else :unrelated
           end
         end

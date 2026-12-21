@@ -2,6 +2,7 @@
 
 require 'legion/json'
 require 'legion/logging'
+require 'legion/settings'
 require 'time'
 
 module Legion
@@ -56,12 +57,14 @@ module Legion
             { success: false, error: e.message }
           end
 
-          def find_entities_by_type(type:, limit: 50, **) # rubocop:disable Metrics/MethodLength
+          def find_entities_by_type(type:, limit: nil, **) # rubocop:disable Metrics/MethodLength
             connection = graph_connection
+            limit ||= Legion::Settings[:apollo][:local][:graph][:entity_limit]
+            return entity_results(rows: []) if limit.zero?
+
             rows = Legion::Data::Model::Local::Apollo::Entity.on(database: connection)
                                                              .where(entity_type: type.to_s).limit(limit).all
-            log.debug { "Apollo::Local::Graph found entities type=#{type} count=#{rows.size}" }
-            { success: true, entities: rows.map { |r| decode_entity(r) }, count: rows.size }
+            entity_results(rows: rows)
           rescue Legion::Apollo::Local::Graph::DatabaseUnavailable, Sequel::Error => e
             handle_exception(
               e,
@@ -73,12 +76,14 @@ module Legion
             { success: false, error: e.message }
           end
 
-          def find_entities_by_name(name:, limit: 50, **) # rubocop:disable Metrics/MethodLength
+          def find_entities_by_name(name:, limit: nil, **) # rubocop:disable Metrics/MethodLength
             connection = graph_connection
+            limit ||= Legion::Settings[:apollo][:local][:graph][:entity_limit]
+            return entity_results(rows: []) if limit.zero?
+
             rows = Legion::Data::Model::Local::Apollo::Entity.on(database: connection)
                                                              .where(name: name.to_s).limit(limit).all
-            log.debug { "Apollo::Local::Graph found entities name=#{name} count=#{rows.size}" }
-            { success: true, entities: rows.map { |r| decode_entity(r) }, count: rows.size }
+            entity_results(rows: rows)
           rescue Legion::Apollo::Local::Graph::DatabaseUnavailable, Sequel::Error => e
             handle_exception(
               e,
@@ -214,9 +219,10 @@ module Legion
           # @param depth [Integer] maximum traversal depth (default 3, max 10)
           # @param direction [Symbol] :outbound (default) or :inbound
           # @return [Hash] { success:, nodes:, edges:, count: }
-          def traverse(entity_id:, relation_type: nil, depth: 3, direction: :outbound, **) # rubocop:disable Metrics/MethodLength,Metrics/AbcSize
+          def traverse(entity_id:, relation_type: nil, depth: nil, direction: :outbound, **) # rubocop:disable Metrics/MethodLength,Metrics/AbcSize
             connection = graph_connection
-            max_depth = [depth.to_i.clamp(1, 10), 10].min
+            depth ||= Legion::Settings[:apollo][:local][:graph][:default_depth]
+            max_depth = depth.to_i.clamp(0, 10)
             rel_filter = relation_type&.to_s&.upcase
 
             visited_ids, edge_rows = run_traversal(connection, entity_id, rel_filter, max_depth, direction)
@@ -381,6 +387,11 @@ module Legion
           rescue Legion::JSON::ParseError => e
             handle_exception(e, level: :warn, operation: 'apollo.local.graph.decode')
             {}
+          end
+
+          def entity_results(rows:)
+            log.debug { "Legion::Apollo::Local::Graph found entities count=#{rows.size}" }
+            { success: true, entities: rows.map { |row| decode_entity(row) }, count: rows.size }
           end
 
           def decode_entity(row)

@@ -12,8 +12,12 @@ RSpec.describe Legion::Apollo::Helpers::TagNormalizer do
       expect(described_class.normalize(tags: ['hello world!'])).to eq(%w[hello_world_])
     end
 
-    it 'limits to MAX_TAGS' do
+    it 'allows a lower deployment limit while preserving the tag ceiling' do
       tags = (1..30).map { |i| "tag#{i}" }
+      expect(described_class.normalize(tags: tags).size).to eq(20)
+      Legion::Settings[:apollo][:max_tags] = 0
+      expect(described_class.normalize(tags: tags)).to be_empty
+      Legion::Settings[:apollo][:max_tags] = 100
       expect(described_class.normalize(tags: tags).size).to eq(20)
     end
 

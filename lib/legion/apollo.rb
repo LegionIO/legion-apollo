@@ -130,13 +130,14 @@ module Legion
       #
       # @param entity_id [Integer] starting entity id
       # @param relation_type [String, nil] edge filter (nil = any)
-      # @param depth [Integer] max traversal hops (1..10)
+      # @param depth [Integer] max traversal hops (0..10)
       # @param direction [Symbol] :outbound (default) or :inbound
       # @return [Hash] { success:, nodes:, edges:, count: }
-      def graph_query(entity_id:, relation_type: nil, depth: 3, direction: :outbound, **) # rubocop:disable Metrics/MethodLength
+      def graph_query(entity_id:, relation_type: nil, depth: nil, direction: :outbound, **) # rubocop:disable Metrics/MethodLength
         return not_started_error unless started?
         return { success: false, error: :local_not_started } unless Legion::Apollo::Local.started?
 
+        depth ||= Legion::Settings[:apollo][:local][:graph][:default_depth]
         log.info do
           "Apollo graph query requested entity_id=#{entity_id} relation_type=#{relation_type || 'any'} " \
             "depth=#{depth} direction=#{direction}"
@@ -337,9 +338,9 @@ module Legion
         entries.map do |e|
           content = e[:content] || e[:summary]
           hash = e[:content_hash] || Digest::MD5.hexdigest(content.to_s.strip.downcase.gsub(/\s+/, ' '))
-          tags = normalize_local_entry_tags(e)
           entry = { id: e[:id], content: content, raw_content: e[:raw_content] || content, content_hash: hash,
-                    confidence: e[:confidence] || 0.5, content_type: 'fact', tags: tags, source: :local,
+                    confidence: e[:confidence] || Legion::Settings[:apollo][:confidence][:missing],
+                    content_type: 'fact', tags: normalize_local_entry_tags(e), source: :local,
                     valid_from: e[:valid_from], valid_to: e[:valid_to] }
           entry[:summary] = e[:summary] if e.key?(:summary)
           entry
@@ -362,7 +363,8 @@ module Legion
 
       def normalize_global_entry(entry)
         { id: entry[:id], content: entry[:content], raw_content: normalized_raw_content(entry),
-          content_hash: normalized_content_hash(entry), confidence: entry[:confidence] || 0.5,
+          content_hash: normalized_content_hash(entry),
+          confidence: entry[:confidence] || Legion::Settings[:apollo][:confidence][:missing],
           content_type: entry[:content_type] || 'fact', tags: Array(entry[:tags]), source: :global,
           valid_from: entry[:valid_from], valid_to: entry[:valid_to] }
       end
@@ -383,7 +385,7 @@ module Legion
         end
 
         sorted = entries_with_hashes
-                 .sort_by { |e| -(e[:confidence] || 0) }
+                 .sort_by { |e| -e.fetch(:confidence) }
                  .uniq { |e| e[:content_hash] }
 
         limit ? sorted.first(limit) : sorted

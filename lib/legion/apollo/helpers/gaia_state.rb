@@ -134,7 +134,7 @@ module Legion
           end
 
           def canonical_tags?(tags:)
-            return false unless tags.is_a?(Array) && tags.size <= Legion::Apollo::Helpers::TagNormalizer::MAX_TAGS
+            return false unless tags.is_a?(Array) && tags.size <= Legion::Apollo::Settings::MAX_TAGS
 
             tags.all? do |tag|
               tag.is_a?(String) && tag.ascii_only? &&

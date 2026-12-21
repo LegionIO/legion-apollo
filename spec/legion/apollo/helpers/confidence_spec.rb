@@ -22,4 +22,13 @@ RSpec.describe Legion::Apollo::Helpers::Confidence do
     expect(described_class.high_confidence?(confidence: 0.9)).to be true
     expect(described_class.high_confidence?(confidence: 0.5)).to be false
   end
+
+  it 'uses the current thresholds without replacing a zero write gate' do
+    Legion::Settings.with_overlay(apollo: { confidence: { write_gate: 0, high: 0.95 } }) do
+      expect(described_class.above_write_gate?(confidence: 0)).to be(true)
+      expect(described_class.high_confidence?(confidence: 0.9)).to be(false)
+    end
+    expect(described_class.above_write_gate?(confidence: 0)).to be(false)
+    expect(described_class.high_confidence?(confidence: 0.9)).to be(true)
+  end
 end
