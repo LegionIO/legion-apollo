@@ -5,12 +5,7 @@ source 'https://rubygems.org'
 gemspec
 
 group :development, :test do
-  data_path = File.expand_path('.ci-dependencies/legion-data', __dir__)
-  if File.directory?(data_path)
-    gem 'legion-data', '>= 1.11.12', path: data_path, require: false
-  else
-    gem 'legion-data', '>= 1.11.12', require: false
-  end
+  gem 'legion-data', '>= 1.11.12', require: false
 
   gem 'legion-transport', '>= 1.4.32', require: false
   gem 'rake'
