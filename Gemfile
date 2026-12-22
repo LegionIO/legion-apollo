@@ -4,9 +4,10 @@ source 'https://rubygems.org'
 
 gemspec
 
-gem 'legion-transport', '>= 1.3.9', group: :development
-
 group :development, :test do
+  gem 'legion-data', '>= 1.11.12', require: false
+
+  gem 'legion-transport', '>= 1.4.32', require: false
   gem 'rake'
   gem 'rspec', '~> 3.12'
   gem 'rubocop', '~> 1.64'

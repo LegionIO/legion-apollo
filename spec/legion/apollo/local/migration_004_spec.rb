@@ -10,6 +10,13 @@ RSpec.describe 'Migration 004: versioning, tiers, inference' do
   before do
     migration_path = File.expand_path('../../../../lib/legion/apollo/local/migrations', __dir__)
     Sequel::Migrator.run(db, migration_path, table: :schema_migrations_apollo_local)
+    allow(Legion::Data::Local).to receive_messages(connected?: true, connection: db, register_migrations: nil)
+    Legion::Apollo::Local.start
+  end
+
+  after do
+    Legion::Apollo::Local.shutdown
+    db.disconnect
   end
 
   it 'adds versioning columns to local_knowledge' do
@@ -40,31 +47,31 @@ RSpec.describe 'Migration 004: versioning, tiers, inference' do
 
   it 'defaults is_latest to true' do
     now = Time.now.utc.strftime('%Y-%m-%dT%H:%M:%S.%LZ')
-    db[:local_knowledge].insert(
+    Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).insert(
       content: 'test', content_hash: 'abc123', tags: '[]',
       confidence: 1.0, expires_at: now, created_at: now, updated_at: now
     )
-    row = db[:local_knowledge].first
+    row = Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).first
     expect(row[:is_latest]).to be_truthy
   end
 
   it 'defaults is_inference to false' do
     now = Time.now.utc.strftime('%Y-%m-%dT%H:%M:%S.%LZ')
-    db[:local_knowledge].insert(
+    Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).insert(
       content: 'test2', content_hash: 'def456', tags: '[]',
       confidence: 1.0, expires_at: now, created_at: now, updated_at: now
     )
-    row = db[:local_knowledge].first
+    row = Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).first
     expect(row[:is_inference]).to be_falsey
   end
 
   it 'defaults knowledge_tier to L2' do
     now = Time.now.utc.strftime('%Y-%m-%dT%H:%M:%S.%LZ')
-    db[:local_knowledge].insert(
+    Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).insert(
       content: 'test3', content_hash: 'ghi789', tags: '[]',
       confidence: 1.0, expires_at: now, created_at: now, updated_at: now
     )
-    row = db[:local_knowledge].first
+    row = Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).first
     expect(row[:knowledge_tier]).to eq('L2')
   end
 end

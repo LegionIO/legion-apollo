@@ -38,8 +38,8 @@ RSpec.describe 'Apollo::Local versioning' do
       supersession_type:   'updates'
     )
 
-    parent = db[:local_knowledge].where(id: parent_id).first
-    child = db[:local_knowledge].where(id: result2[:id]).first
+    parent = Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).where(id: parent_id).first
+    child = Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).where(id: result2[:id]).first
 
     expect(parent[:is_latest]).to be_falsey
     expect(child[:is_latest]).to be_truthy
@@ -86,5 +86,27 @@ RSpec.describe 'Apollo::Local versioning' do
     chain = Legion::Apollo::Local.version_chain(entry_id: r3[:id])
     expect(chain[:success]).to be true
     expect(chain[:chain].map { |e| e[:content] }).to eq(['Config v3', 'Config v2', 'Config v1'])
+  end
+
+  it 'uses the current configured depth for chain traversal without restricting historical queries' do
+    older = Legion::Apollo::Local.ingest(content: 'Policy one')
+    latest = Legion::Apollo::Local.ingest(content: 'Policy two', parent_knowledge_id: older[:id])
+    Legion::Settings[:apollo][:versioning][:max_chain_depth] = 1
+
+    expect(Legion::Apollo::Local.version_chain(entry_id: latest[:id])[:chain])
+      .to contain_exactly(include(id: latest[:id]))
+    expanded = Legion::Apollo::Local.version_chain(entry_id: latest[:id], max_depth: 2)
+    expect(expanded[:chain].map { |entry| entry[:id] }).to eq([latest[:id], older[:id]])
+    expect(Legion::Apollo::Local.query(text: 'Policy', include_history: true)[:count]).to eq(2)
+  end
+
+  it 'stops at a repeated revision even when the configured depth is larger than the chain' do
+    entry = Legion::Apollo::Local.ingest(content: 'Cyclic record')
+    Legion::Data::Model::Local::Apollo::Knowledge.on(database: db)
+                                                 .where(id: entry[:id]).update(parent_knowledge_id: entry[:id])
+    Legion::Settings[:apollo][:versioning][:max_chain_depth] = 10
+
+    expect(Legion::Apollo::Local.version_chain(entry_id: entry[:id])[:count]).to eq(1)
+    expect(Legion::Apollo::Local.version_chain(entry_id: entry[:id], max_depth: 0)[:chain]).to be_empty
   end
 end

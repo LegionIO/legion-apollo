@@ -204,6 +204,20 @@ RSpec.describe Legion::Apollo do
   end
 
   describe '.transport_available?' do
+    it 'tracks adapter connections established and lost after startup' do
+      stub_const('Legion::Transport', Module.new)
+      stub_const('Legion::Data', Module.new)
+      Legion::Settings.loader.settings[:transport] = { connected: false }
+      Legion::Settings.loader.settings[:data] = { connected: false }
+      described_class.start
+      [false, true, false].each do |connected|
+        Legion::Settings[:transport][:connected] = connected
+        Legion::Settings[:data][:connected] = connected
+        expect(described_class.transport_available?).to be(connected)
+        expect(described_class.data_available?).to be(connected)
+      end
+    end
+
     it 'returns false by default' do
       described_class.start
       expect(described_class.transport_available?).to be false

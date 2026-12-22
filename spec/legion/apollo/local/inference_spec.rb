@@ -29,26 +29,52 @@ RSpec.describe 'Apollo::Local inference tagging' do
 
   it 'stores is_inference flag on ingest' do
     Legion::Apollo::Local.ingest(content: 'LLM synthesized fact', tags: %w[ai], is_inference: true)
-    row = db[:local_knowledge].where(content: 'LLM synthesized fact').first
+    row = Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).first(content: 'LLM synthesized fact')
     expect(row[:is_inference]).to be_truthy
   end
 
   it 'defaults is_inference to false' do
     Legion::Apollo::Local.ingest(content: 'Extracted fact from doc', tags: %w[doc])
-    row = db[:local_knowledge].where(content: 'Extracted fact from doc').first
+    row = Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).first(content: 'Extracted fact from doc')
     expect(row[:is_inference]).to be_falsey
   end
 
-  it 'uses INITIAL_INFERENCE_CONFIDENCE when is_inference and no explicit confidence' do
+  it 'uses the default inference confidence when the caller omits the score' do
     Legion::Apollo::Local.ingest(content: 'Inferred knowledge', tags: %w[ai], is_inference: true)
-    row = db[:local_knowledge].where(content: 'Inferred knowledge').first
-    expect(row[:confidence]).to eq(Legion::Apollo::Helpers::Confidence::INITIAL_INFERENCE_CONFIDENCE)
+    row = Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).first(content: 'Inferred knowledge')
+    expect(row[:confidence]).to eq(0.35)
+  end
+
+  it 'persists local confidence and source relevance overrides, including zero' do
+    config = { default_confidence: 0.7, inference_confidence: 0, default_relevance_score: 0.45 }
+    Legion::Settings.with_overlay(apollo: { local: config }) do
+      entry = Legion::Apollo::Local.ingest(content: 'Original', source_uri: 'fixture://original')
+      Legion::Apollo::Local.ingest(content: 'Inference', is_inference: true)
+      Legion::Apollo::Local.ingest(content: 'Explicit', confidence: 0)
+
+      rows = Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).order(:id)
+      expect(rows.select_map(:confidence)).to eq([0.7, 0, 0])
+      links = Legion::Apollo::Local.source_links_for(entry_id: entry[:id])
+      expect(links[:links]).to contain_exactly(include(relevance_score: 0.45))
+    end
+  end
+
+  it 'preserves a false default and explicit overrides when selecting inferences and old revisions' do
+    first = Legion::Apollo::Local.ingest(content: 'Rule one')
+    Legion::Apollo::Local.ingest(content: 'Rule two', parent_knowledge_id: first[:id])
+    Legion::Apollo::Local.ingest(content: 'Rule inferred', is_inference: true)
+    Legion::Settings.with_overlay(apollo: { local: { include_inferences: false, include_history: true } }) do
+      selected = Legion::Apollo::Local.query(text: 'Rule')
+      expect(selected[:results].map { |row| row[:content] }).to contain_exactly('Rule one', 'Rule two')
+      explicit = Legion::Apollo::Local.query(text: 'Rule', include_history: false, include_inferences: true)
+      expect(explicit[:results].map { |row| row[:content] }).to contain_exactly('Rule two', 'Rule inferred')
+    end
   end
 
   it 'respects explicit confidence even for inferences' do
     Legion::Apollo::Local.ingest(content: 'High confidence inference', tags: %w[ai], is_inference: true,
                                  confidence: 0.8)
-    row = db[:local_knowledge].where(content: 'High confidence inference').first
+    row = Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).first(content: 'High confidence inference')
     expect(row[:confidence]).to eq(0.8)
   end
 

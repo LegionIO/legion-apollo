@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.5.15] - 2026-12-18
+
+### Added
+- Add an in-process approval for one bounded document revision and one verified agent, owner and project scope. No file lookup, indexing, model call, transport or database write is performed.
+- Add scoped tracker erasure with an ownership check. Delete the approved records, their source links and full-text index entries in one transaction while retaining lifecycle barriers.
+
+### Changed
+- Reserve SQLite's writer before replacing an existing full-text index entry so a concurrent Memory flush can finish before the tracker update.
+- Read confidence, similarity, inference visibility, history, graph and excerpt defaults from Apollo settings. Preserve explicit zero scores, false filters and partial overrides. Standalone reference approval leaves host settings untouched.
+- Use the released `legion-data` gem for local model checks in CI and security scans.
+- Use named local Apollo models on the active SQLite connection for knowledge, full-text search, source links and graph operations. Local storage requires `legion-data` 1.11.12 or later.
+- Publish JSON to the `legion.apollo` exchange using the query, ingest and writeback bindings in `lex-apollo`. Require broker confirmation before reporting asynchronous success. Remote publication requires `legion-transport` 1.4.32 or later.
+- Register Apollo defaults with `legion-settings` 1.4.5 or later. Follow live adapter readiness and apply `apollo.local.default_query_scope` to the GAIA retrieval runner.
+- Use keyword arguments for tag normalization, confidence predicates and vector similarity helpers. Share text normalization between standalone local and full client calls.
+- Honor the configured version chain depth and retrieval limits. Add local defaults for tag queries and promotion confidence, and let operators lower the 256 KiB ceiling for new reference approvals.
+- Preserve only the operation, error class and local handler location when reporting private failures. Exclude parser data, driver exceptions and nested causes from queued diagnostics.
+- Use `Legion::Apollo::Local.write_entry` for exact-tag writes. Existing callers can continue using `Legion::Apollo::Local.upsert`. The four Apollo message publishers take `payload:` as a keyword.
+- Propagate programming errors, including frozen-object errors, in local, broker and co-located operations.
+- Clear lifecycle state after failed starts and shutdowns. Keep unembedded local writes and keyword search available when the optional provider encounters an operational failure.
+- Block wrapped private evidence before routing and merge local defaults when starting the store independently.
+
+## [0.5.14] - 2026-12-18
+
+### Fixed
+- Exclude GAIA relationship and lifecycle snapshots from general retrieval, public ingestion, publication, embedding, and promotion. Allow promotion only for global knowledge.
+- Restore private snapshots through a local, agent-scoped tag lookup. Preserve all scope tags and distinguish identical content belonging to different partitions.
+
 ## [0.5.13] - 2026-10-29
 
 ### Fixed

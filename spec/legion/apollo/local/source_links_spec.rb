@@ -36,7 +36,7 @@ RSpec.describe 'Apollo::Local source linkage' do
       relevance_score:   0.95,
       extraction_method: 'ner'
     )
-    links = db[:local_source_links].where(entry_id: result[:id]).all
+    links = Legion::Data::Model::Local::Apollo::SourceLink.on(database: db).where(entry_id: result[:id]).all
     expect(links.size).to eq(1)
     expect(links.first[:source_uri]).to eq('https://wiki.example.com/page')
     expect(links.first[:relevance_score]).to eq(0.95)
@@ -45,7 +45,7 @@ RSpec.describe 'Apollo::Local source linkage' do
 
   it 'does not create source link when no source_uri' do
     result = Legion::Apollo::Local.ingest(content: 'No source fact', tags: %w[general])
-    links = db[:local_source_links].where(entry_id: result[:id]).all
+    links = Legion::Data::Model::Local::Apollo::SourceLink.on(database: db).where(entry_id: result[:id]).all
     expect(links).to be_empty
   end
 
@@ -75,7 +75,7 @@ RSpec.describe 'Apollo::Local source linkage' do
       tags:       %w[test],
       source_uri: 'https://example.com/doc'
     )
-    link = db[:local_source_links].where(entry_id: result[:id]).first
+    link = Legion::Data::Model::Local::Apollo::SourceLink.on(database: db).where(entry_id: result[:id]).first
     expect(link[:relevance_score]).to eq(1.0)
   end
 end

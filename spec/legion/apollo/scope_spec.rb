@@ -86,6 +86,18 @@ results: [{ id: 1, content: 'local fact', content_hash: 'abc', confidence: 0.8, 
         expect(shared[:confidence]).to eq(0.9)
       end
 
+      it 'uses the configured confidence only for missing scores when merging results' do
+        global_entry.delete(:confidence)
+        unique_local[:confidence] = nil
+        Legion::Settings.with_overlay(apollo: { confidence: { missing: 0 } }) do
+          result = described_class.query(text: 'test', scope: :all)
+          expect(result[:entries].map { |entry| entry[:confidence] }).to eq([0.7, 0])
+        end
+        Legion::Settings[:apollo][:confidence][:missing] = 0.95
+        result = described_class.query(text: 'test', scope: :all)
+        expect(result[:entries].map { |entry| entry[:confidence] }).to eq([0.95, 0.95])
+      end
+
       it 'ranks entries by confidence descending' do
         result = described_class.query(text: 'test', scope: :all)
         confidences = result[:entries].map { |e| e[:confidence] }

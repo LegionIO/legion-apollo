@@ -115,12 +115,13 @@ RSpec.describe 'Apollo::Local query' do
   it 'excludes expired entries' do
     now = Time.now.utc.strftime('%Y-%m-%dT%H:%M:%S.%LZ')
     past = (Time.now.utc - 3600).strftime('%Y-%m-%dT%H:%M:%S.%LZ')
-    db[:local_knowledge].insert(
+    Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).insert(
       content: 'expired entry', content_hash: 'expired123', tags: '["test"]',
       confidence: 1.0, expires_at: past, created_at: now, updated_at: now
     )
-    fts_id = db[:local_knowledge].max(:id)
-    db.run("INSERT INTO local_knowledge_fts(rowid, content, tags) VALUES (#{fts_id}, 'expired entry', '[\"test\"]')")
+    fts_id = Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).max(:id)
+    Legion::Data::Model::Local::Apollo::KnowledgeFts.on(database: db)
+                                                    .insert(rowid: fts_id, content: 'expired entry', tags: '["test"]')
     result = Legion::Apollo::Local.query(text: 'expired')
     expired_results = result[:results].select { |r| r[:content] == 'expired entry' }
     expect(expired_results).to be_empty
@@ -181,5 +182,18 @@ RSpec.describe 'Apollo::Local query' do
     result = Legion::Apollo::Local.retrieve(text: 'RabbitMQ')
     expect(result[:success]).to be true
     expect(result[:mode]).to eq(:local)
+  end
+
+  it 'resolves each retrieve limit through its own query settings and honors explicit overrides' do
+    Legion::Apollo.start
+    Legion::Settings[:apollo][:default_limit] = 2
+    Legion::Settings[:apollo][:local][:default_limit] = 1
+
+    expect(Legion::Apollo::Local.retrieve(text: '')[:count]).to eq(1)
+    expect(Legion::Apollo.retrieve(text: '', scope: :local)[:count]).to eq(2)
+    expect(Legion::Apollo::Local.retrieve(text: '', limit: 3)[:count]).to eq(3)
+    expect(Legion::Apollo.retrieve(text: '', scope: :local, limit: 3)[:count]).to eq(3)
+  ensure
+    Legion::Apollo.shutdown
   end
 end

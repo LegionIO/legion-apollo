@@ -1,7 +1,9 @@
 # frozen_string_literal: true
 
 require 'legion/logging'
-require_relative 'helpers/tag_normalizer'
+require 'legion/apollo/helpers/gaia_state'
+require 'legion/apollo/helpers/tag_normalizer'
+require 'legion/settings'
 
 # Self-registering route module for legion-apollo.
 # All routes previously defined in LegionIO/lib/legion/api/apollo.rb now live here
@@ -14,12 +16,15 @@ module Legion
   module Apollo
     # Sinatra route module for Apollo API endpoints. Self-registers at boot.
     module Routes # rubocop:disable Metrics/ModuleLength
-      def self.registered(app)
-        app.helpers ApolloHelpers
+      UNAVAILABLE_ERRORS = %i[no_path_available not_started local_not_started
+                              upstream_query_failed backend_query_failed].freeze
+
+      def self.registered(app, **)
+        app.helpers Legion::Apollo::Routes::ApolloHelpers
         register_status_route(app)
         register_stats_route(app)
-        register_query_route(app)
-        register_ingest_route(app)
+        register_query_route(app: app)
+        register_ingest_route(app: app)
         register_related_route(app)
         register_maintenance_route(app)
         register_graph_route(app)
@@ -50,53 +55,47 @@ module Legion
         end
       end
 
-      def self.register_query_route(app) # rubocop:disable Metrics/MethodLength,Metrics/AbcSize,Metrics/CyclomaticComplexity,Metrics/PerceivedComplexity
+      def self.register_query_route(app:, **) # rubocop:disable Metrics/MethodLength,Metrics/AbcSize
         app.post '/api/apollo/query' do
-          unless apollo_api_available?
-            halt 503, json_error('apollo_unavailable', 'apollo is not available', status_code: 503)
-          end
-
           body = parse_request_body
-          default_limit = defined?(Legion::Settings) ? (Legion::Settings[:apollo]&.dig(:default_limit) || 5) : 5
+          if Legion::Apollo::Helpers::GaiaState.restricted?(payload: body)
+            halt 403, json_error('private_gaia_state', 'GAIA state is not public knowledge', status_code: 403)
+          end
           result = Legion::Apollo.query(
-            text:               body[:query],
-            limit:              body[:limit] || default_limit,
-            min_confidence:     body[:min_confidence],
-            status:             body[:status] || [:confirmed],
-            tags:               body[:tags],
-            domain:             body[:domain],
-            agent_id:           body[:agent_id] || 'api',
-            scope:              normalize_scope(body[:scope]),
-            tier:               body[:tier]&.to_sym,
-            as_of:              body[:as_of],
-            include_inferences: body.fetch(:include_inferences, true),
-            include_history:    body.fetch(:include_history, false)
+            text:           body[:query],
+            limit:          body[:limit] || Legion::Settings[:apollo][:default_limit],
+            min_confidence: body[:min_confidence],
+            status:         body[:status] || [:confirmed],
+            tags:           body[:tags],
+            domain:         body[:domain],
+            agent_id:       body[:agent_id] || 'api',
+            scope:          normalize_scope(scope: body[:scope]),
+            tier:           body[:tier]&.to_sym,
+            as_of:          body[:as_of],
+            **body.slice(:include_inferences, :include_history)
           )
-          json_response(result, status_code: apollo_status_code(result))
+          json_response(result, status_code: apollo_status_code(result: result))
         end
       end
 
-      def self.register_ingest_route(app) # rubocop:disable Metrics/MethodLength,Metrics/AbcSize,Metrics/CyclomaticComplexity,Metrics/PerceivedComplexity
+      def self.register_ingest_route(app:, **) # rubocop:disable Metrics/MethodLength,Metrics/AbcSize
         app.post '/api/apollo/ingest' do # rubocop:disable Metrics/BlockLength
-          unless apollo_api_available?
-            halt 503, json_error('apollo_unavailable', 'apollo is not available', status_code: 503)
-          end
-
           body = parse_request_body
-          max_tags = defined?(Legion::Settings) ? (Legion::Settings[:apollo]&.dig(:max_tags) || 20) : 20
-          # TagNormalizer hard-caps to MAX_TAGS=20 internally; clamp here to make that limit explicit.
-          effective_max_tags = [max_tags, Legion::Apollo::Helpers::TagNormalizer::MAX_TAGS].min
-          tags = Legion::Apollo::Helpers::TagNormalizer.normalize(Array(body[:tags])).first(effective_max_tags)
+          if Legion::Apollo::Helpers::GaiaState.restricted?(payload: body)
+            halt 403, json_error('private_gaia_state', 'GAIA state is not public knowledge', status_code: 403)
+          end
+          tags = Legion::Apollo::Helpers::TagNormalizer.normalize(tags: Array(body[:tags]))
           ingest_payload = {
             content:             body[:content],
             content_type:        body[:content_type] || :observation,
             tags:                tags,
             source_agent:        body[:source_agent] || 'api',
             source_provider:     body[:source_provider],
+            access_scope:        body.fetch(:access_scope, 'global'),
             source_channel:      body[:source_channel] || 'rest_api',
             knowledge_domain:    body[:knowledge_domain],
             context:             body[:context] || {},
-            scope:               normalize_scope(body[:scope]),
+            scope:               normalize_scope(scope: body[:scope]),
             is_inference:        body[:is_inference] == true,
             forget_reason:       body[:forget_reason],
             expires_at:          body[:expires_at],
@@ -112,7 +111,7 @@ module Legion
           raw_content = body[:raw_content].to_s
           ingest_payload[:raw_content] = body[:raw_content] unless raw_content.strip.empty?
           result = Legion::Apollo.ingest(**ingest_payload)
-          json_response(result, status_code: apollo_status_code(result, success_status: 201))
+          json_response(result, status_code: apollo_status_code(result: result, success_status: 201))
         end
       end
 
@@ -120,11 +119,10 @@ module Legion
         app.get '/api/apollo/entries/:id/related' do
           halt 503, json_error('apollo_unavailable', 'apollo is not available', status_code: 503) unless apollo_loaded?
 
-          result = apollo_runner.related_entries(
-            entry_id:       params[:id].to_i,
-            relation_types: params[:relation_types]&.split(','),
-            depth:          (params[:depth] || 2).to_i
-          )
+          filters = { relation_types: params[:relation_types]&.split(',') }
+          depth = params[:depth]
+          filters[:depth] = depth.to_i if depth
+          result = Legion::Extensions::Apollo::Runners::Knowledge.related_entries(entry_id: params[:id].to_i, **filters)
           json_response(result)
         end
       end
@@ -144,7 +142,7 @@ module Legion
 
           action = action_str.to_sym
 
-          result = run_maintenance(action)
+          result = run_maintenance(action: action)
           json_response(result)
         end
       end
@@ -166,6 +164,8 @@ module Legion
       end
 
       class << self
+        include Legion::Logging::Helper
+
         private :register_status_route, :register_stats_route, :register_query_route,
                 :register_ingest_route, :register_related_route, :register_maintenance_route,
                 :register_graph_route, :register_expertise_route
@@ -176,120 +176,80 @@ module Legion
         include Legion::Logging::Helper
 
         def apollo_runner_available?
-          return false unless defined?(Legion::Extensions::Apollo::Runners::Knowledge)
-
-          required = %i[handle_query handle_ingest related_entries]
-          required.all? { |m| Legion::Extensions::Apollo::Runners::Knowledge.respond_to?(m) }
-        rescue StandardError => e
-          handle_exception(e, level: :debug, operation: :apollo_runner_available?)
-          false
+          !defined?(Legion::Extensions::Apollo::Runners::Knowledge).nil?
         end
 
         def apollo_loaded?
           apollo_runner_available? && apollo_data_connected?
         end
 
-        def apollo_api_available?
-          defined?(Legion::Apollo) && Legion::Apollo.respond_to?(:query) && Legion::Apollo.respond_to?(:ingest)
-        rescue StandardError => e
-          handle_exception(e, level: :debug, operation: :apollo_api_available?)
-          false
-        end
-
         def apollo_data_connected?
-          defined?(Legion::Data) && Legion::Data.respond_to?(:connection) && !Legion::Data.connection.nil?
-        rescue StandardError => e
-          handle_exception(e, level: :debug, operation: :apollo_data_connected?)
-          false
+          !defined?(Legion::Data).nil? && Legion::Settings.dig(:data, :connected) == true
         end
 
-        def apollo_runner
-          Legion::Extensions::Apollo::Runners::Knowledge
-        end
+        def normalize_scope(scope:, **)
+          return :global unless scope.is_a?(String) || scope.is_a?(Symbol)
 
-        def normalize_scope(scope)
-          value = scope&.to_sym
+          value = scope.to_sym
           %i[global local all].include?(value) ? value : :global
-        rescue StandardError => e
-          handle_exception(e, level: :debug, operation: :normalize_scope)
-          :global
         end
 
-        def apollo_status_code(result, success_status: 200) # rubocop:disable Metrics/MethodLength
+        def apollo_status_code(result:, success_status: 200, **)
           return 202 if result[:success] && result[:mode] == :async
           return success_status if result[:success]
 
-          case result[:error]
-          when :no_path_available, :not_started, :local_not_started,
-               :upstream_query_failed, :backend_query_failed
-            503
-          else
-            500
-          end
-        rescue StandardError => e
-          handle_exception(e, level: :debug, operation: :apollo_status_code)
-          500
+          return 403 if result[:error].to_s == 'private_gaia_state'
+
+          Legion::Apollo::Routes::UNAVAILABLE_ERRORS.include?(result[:error]) ? 503 : 500
         end
 
-        def apollo_maintenance_runner # rubocop:disable Metrics/MethodLength
-          @apollo_maintenance_runner ||= begin
-            unless defined?(Legion::Extensions::Apollo::Runners::Maintenance)
-              halt 503, json_error('maintenance_unavailable', 'Apollo maintenance runner is not loaded')
-            end
-
-            runner = Object.new.extend(Legion::Extensions::Apollo::Runners::Maintenance)
-            required = %i[run_decay_cycle check_corroboration]
-            unless required.all? { |m| runner.respond_to?(m) }
-              halt 503, json_error('maintenance_unavailable', 'Apollo maintenance runner is missing required actions')
-            end
-
-            runner
+        def run_maintenance(action:, **)
+          unless defined?(Legion::Extensions::Apollo::Runners::Maintenance)
+            halt 503, json_error('maintenance_unavailable', 'Apollo maintenance runner is not loaded')
           end
-        end
 
-        def run_maintenance(action)
           case action
           when :decay_cycle
-            apollo_maintenance_runner.run_decay_cycle
+            Legion::Extensions::Apollo::Runners::Maintenance.run_decay_cycle
           when :corroboration
-            apollo_maintenance_runner.check_corroboration
+            Legion::Extensions::Apollo::Runners::Maintenance.check_corroboration
           end
         end
 
         def apollo_graph_topology
           return { error: 'Apollo runner unavailable' } unless apollo_runner_available?
-          unless apollo_runner.respond_to?(:graph_topology)
+          unless Legion::Extensions::Apollo::Runners::Knowledge.respond_to?(:graph_topology)
             return { error: 'Apollo graph_topology not supported by runner' }
           end
 
-          apollo_runner.graph_topology
-        rescue StandardError => e
-          handle_exception(e, level: :debug, operation: :apollo_graph_topology)
+          Legion::Extensions::Apollo::Runners::Knowledge.graph_topology
+        rescue IOError, SystemCallError, Legion::JSON::ParseError => e
+          handle_exception(e, level: :warn, operation: :apollo_graph_topology)
           { error: 'apollo_graph_topology unavailable' }
         end
 
         def apollo_expertise_map
           return { error: 'Apollo runner unavailable' } unless apollo_runner_available?
-          unless apollo_runner.respond_to?(:expertise_map)
+          unless Legion::Extensions::Apollo::Runners::Knowledge.respond_to?(:expertise_map)
             return { error: 'Apollo expertise_map not supported by runner' }
           end
 
-          apollo_runner.expertise_map
-        rescue StandardError => e
-          handle_exception(e, level: :debug, operation: :apollo_expertise_map)
+          Legion::Extensions::Apollo::Runners::Knowledge.expertise_map
+        rescue IOError, SystemCallError, Legion::JSON::ParseError => e
+          handle_exception(e, level: :warn, operation: :apollo_expertise_map)
           { error: 'apollo_expertise_map unavailable' }
         end
 
         def apollo_stats
           return { total_entries: 0, error: 'Apollo runner unavailable' } unless apollo_runner_available?
-          unless apollo_runner.respond_to?(:stats)
+          unless Legion::Extensions::Apollo::Runners::Knowledge.respond_to?(:stats)
             return { total_entries: 0,
                      error:         'Apollo stats not supported by runner' }
           end
 
-          apollo_runner.stats
-        rescue StandardError => e
-          handle_exception(e, level: :debug, operation: :apollo_stats)
+          Legion::Extensions::Apollo::Runners::Knowledge.stats
+        rescue IOError, SystemCallError, Legion::JSON::ParseError => e
+          handle_exception(e, level: :warn, operation: :apollo_stats)
           { total_entries: 0, error: 'apollo_stats unavailable' }
         end
       end

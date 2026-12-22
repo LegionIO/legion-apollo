@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require_relative 'lib/legion/apollo/version'
+require File.expand_path('lib/legion/apollo/version', __dir__)
 
 Gem::Specification.new do |spec|
   spec.name = 'legion-apollo'
@@ -26,10 +26,10 @@ Gem::Specification.new do |spec|
 
   spec.add_dependency 'legion-json',     '>= 1.2.1'
   spec.add_dependency 'legion-logging',  '>= 1.5.0'
-  spec.add_dependency 'legion-settings', '>= 1.3.14'
+  spec.add_dependency 'legion-settings', '>= 1.4.5'
 
   # Optional at runtime (not declared — guarded by defined?() checks):
-  # legion-data      >= 1.6.5  — co-located service detection, privilege checks
-  # legion-transport >= 1.3.9  — RabbitMQ message publishing for remote Apollo
+  # legion-data      >= 1.11.12 — node-local models, co-located service detection
+  # legion-transport >= 1.4.32  — confirmed RabbitMQ message publishing for remote Apollo
   # legion-llm       >= 0.5.11 — embedding generation (LLM.can_embed?)
 end

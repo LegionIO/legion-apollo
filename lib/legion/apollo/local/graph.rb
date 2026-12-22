@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
+require 'legion/json'
 require 'legion/logging'
+require 'legion/settings'
 require 'time'
 
 module Legion
@@ -19,21 +21,20 @@ module Legion
 
           # --- Entity CRUD ---
 
-          def create_entity(type:, name:, domain: nil, attributes: {}) # rubocop:disable Metrics/MethodLength
+          def create_entity(type:, name:, domain: nil, attributes: {}, **) # rubocop:disable Metrics/MethodLength
+            connection = graph_connection
             now = timestamp
-            id = db.transaction do
-              db[:local_entities].insert(
-                entity_type: type.to_s,
-                name:        name.to_s,
-                domain:      domain&.to_s,
-                attributes:  encode(attributes),
-                created_at:  now,
-                updated_at:  now
-              )
-            end
+            id = Legion::Data::Model::Local::Apollo::Entity.on(database: connection).insert(
+              entity_type: type.to_s,
+              name:        name.to_s,
+              domain:      domain&.to_s,
+              attributes:  encode(attributes),
+              created_at:  now,
+              updated_at:  now
+            )
             log.info { "Apollo::Local::Graph created entity id=#{id} type=#{type} name=#{name}" }
             { success: true, id: id }
-          rescue DatabaseUnavailable, Sequel::Error => e
+          rescue Legion::Apollo::Local::Graph::DatabaseUnavailable, Sequel::Error => e
             handle_exception(
               e,
               level:       :error,
@@ -44,22 +45,27 @@ module Legion
             { success: false, error: e.message }
           end
 
-          def find_entity(id:)
-            row = db[:local_entities].where(id: id).first
+          def find_entity(id:, **)
+            connection = graph_connection
+            row = Legion::Data::Model::Local::Apollo::Entity.on(database: connection).where(id: id).first
             return { success: false, error: :not_found } unless row
 
             log.debug { "Apollo::Local::Graph found entity id=#{id}" }
             { success: true, entity: decode_entity(row) }
-          rescue DatabaseUnavailable, Sequel::Error => e
+          rescue Legion::Apollo::Local::Graph::DatabaseUnavailable, Sequel::Error => e
             handle_exception(e, level: :error, operation: 'apollo.local.graph.find_entity', entity_id: id)
             { success: false, error: e.message }
           end
 
-          def find_entities_by_type(type:, limit: 50) # rubocop:disable Metrics/MethodLength
-            rows = db[:local_entities].where(entity_type: type.to_s).limit(limit).all
-            log.debug { "Apollo::Local::Graph found entities type=#{type} count=#{rows.size}" }
-            { success: true, entities: rows.map { |r| decode_entity(r) }, count: rows.size }
-          rescue DatabaseUnavailable, Sequel::Error => e
+          def find_entities_by_type(type:, limit: nil, **) # rubocop:disable Metrics/MethodLength
+            connection = graph_connection
+            limit ||= Legion::Settings[:apollo][:local][:graph][:entity_limit]
+            return entity_results(rows: []) if limit.zero?
+
+            rows = Legion::Data::Model::Local::Apollo::Entity.on(database: connection)
+                                                             .where(entity_type: type.to_s).limit(limit).all
+            entity_results(rows: rows)
+          rescue Legion::Apollo::Local::Graph::DatabaseUnavailable, Sequel::Error => e
             handle_exception(
               e,
               level:       :error,
@@ -70,11 +76,15 @@ module Legion
             { success: false, error: e.message }
           end
 
-          def find_entities_by_name(name:, limit: 50) # rubocop:disable Metrics/MethodLength
-            rows = db[:local_entities].where(name: name.to_s).limit(limit).all
-            log.debug { "Apollo::Local::Graph found entities name=#{name} count=#{rows.size}" }
-            { success: true, entities: rows.map { |r| decode_entity(r) }, count: rows.size }
-          rescue DatabaseUnavailable, Sequel::Error => e
+          def find_entities_by_name(name:, limit: nil, **) # rubocop:disable Metrics/MethodLength
+            connection = graph_connection
+            limit ||= Legion::Settings[:apollo][:local][:graph][:entity_limit]
+            return entity_results(rows: []) if limit.zero?
+
+            rows = Legion::Data::Model::Local::Apollo::Entity.on(database: connection)
+                                                             .where(name: name.to_s).limit(limit).all
+            entity_results(rows: rows)
+          rescue Legion::Apollo::Local::Graph::DatabaseUnavailable, Sequel::Error => e
             handle_exception(
               e,
               level:     :error,
@@ -86,17 +96,18 @@ module Legion
           end
 
           def update_entity(id:, **fields) # rubocop:disable Metrics/MethodLength,Metrics/AbcSize
+            connection = graph_connection
             now = timestamp
             updates = fields.slice(:entity_type, :name, :domain).transform_values(&:to_s)
             updates[:attributes] = encode(fields[:attributes]) if fields.key?(:attributes)
             updates[:updated_at] = now
 
-            count = db[:local_entities].where(id: id).update(updates)
+            count = Legion::Data::Model::Local::Apollo::Entity.on(database: connection).where(id: id).update(updates)
             return { success: false, error: :not_found } if count.zero?
 
             log.info { "Apollo::Local::Graph updated entity id=#{id}" }
             { success: true, id: id }
-          rescue DatabaseUnavailable, Sequel::Error => e
+          rescue Legion::Apollo::Local::Graph::DatabaseUnavailable, Sequel::Error => e
             handle_exception(
               e,
               level:     :error,
@@ -107,39 +118,35 @@ module Legion
             { success: false, error: e.message }
           end
 
-          def delete_entity(id:)
+          def delete_entity(id:, **)
             result = delete_entity_transaction(id)
             return result unless result[:success]
 
             log.info { "Apollo::Local::Graph deleted entity id=#{id}" }
             result
-          rescue DatabaseUnavailable, Sequel::Error => e
+          rescue Legion::Apollo::Local::Graph::DatabaseUnavailable, Sequel::Error => e
             handle_exception(e, level: :error, operation: 'apollo.local.graph.delete_entity', entity_id: id)
             { success: false, error: e.message }
           end
 
           # --- Relationship CRUD ---
 
-          def create_relationship(source_id:, target_id:, relation_type:, attributes: {}) # rubocop:disable Metrics/MethodLength
+          def create_relationship(source_id:, target_id:, relation_type:, attributes: {}, **) # rubocop:disable Metrics/MethodLength
+            connection = graph_connection
             normalized_relation_type = normalize_relation_type(relation_type)
             return invalid_relation_type_error(relation_type) unless normalized_relation_type
 
-            existing = existing_relationship(source_id, target_id, normalized_relation_type)
-            return deduplicated_relationship(existing) if existing
-
-            id = insert_relationship(source_id, target_id, normalized_relation_type, attributes)
-            log.info do
-              "Apollo::Local::Graph created relationship id=#{id} source_id=#{source_id} " \
-                "target_id=#{target_id} relation_type=#{normalized_relation_type}"
-            end
-            { success: true, id: id }
-          rescue DatabaseUnavailable => e
+            store_relationship(connection, source_id, target_id, normalized_relation_type, attributes)
+          rescue Legion::Apollo::Local::Graph::DatabaseUnavailable => e
             handle_exception(e, level: :error, operation: 'apollo.local.graph.create_relationship',
                                 source_id: source_id, target_id: target_id)
             { success: false, error: e.message }
           rescue Sequel::UniqueConstraintViolation => e
-            duplicate = handle_duplicate_relationship(source_id, target_id, normalized_relation_type)
-            return duplicate if duplicate
+            duplicate = handle_duplicate_relationship(connection, source_id, target_id, normalized_relation_type)
+            if duplicate
+              handle_exception(e, level: :warn, operation: :apollo_duplicate_relationship)
+              return duplicate
+            end
 
             handle_exception(
               e,
@@ -162,11 +169,13 @@ module Legion
             { success: false, error: e.message }
           end
 
-          def find_relationships(entity_id:, relation_type: nil, direction: :outbound) # rubocop:disable Metrics/MethodLength,Metrics/AbcSize
+          def find_relationships(entity_id:, relation_type: nil, direction: :outbound, **) # rubocop:disable Metrics/MethodLength,Metrics/AbcSize
+            connection = graph_connection
+            edges = Legion::Data::Model::Local::Apollo::Relationship.on(database: connection)
             ds = case direction
-                 when :inbound  then db[:local_relationships].where(target_entity_id: entity_id)
-                 when :both     then relationship_both_directions(entity_id)
-                 else                db[:local_relationships].where(source_entity_id: entity_id)
+                 when :inbound then edges.where(target_entity_id: entity_id)
+                 when :both then edges.where(Sequel.or(source_entity_id: entity_id, target_entity_id: entity_id))
+                 else edges.where(source_entity_id: entity_id)
                  end
             ds = ds.where(relation_type: relation_type.to_s.upcase) if relation_type
             rows = ds.all
@@ -175,7 +184,7 @@ module Legion
                 "relation_type=#{relation_type || 'any'} count=#{rows.size}"
             end
             { success: true, relationships: rows.map { |r| decode_relationship(r) }, count: rows.size }
-          rescue DatabaseUnavailable, Sequel::Error => e
+          rescue Legion::Apollo::Local::Graph::DatabaseUnavailable, Sequel::Error => e
             handle_exception(
               e,
               level:         :error,
@@ -187,13 +196,14 @@ module Legion
             { success: false, error: e.message }
           end
 
-          def delete_relationship(id:)
-            count = db.transaction { db[:local_relationships].where(id: id).delete }
+          def delete_relationship(id:, **)
+            connection = graph_connection
+            count = Legion::Data::Model::Local::Apollo::Relationship.on(database: connection).where(id: id).delete
             return { success: false, error: :not_found } if count.zero?
 
             log.info { "Apollo::Local::Graph deleted relationship id=#{id}" }
             { success: true, id: id }
-          rescue DatabaseUnavailable, Sequel::Error => e
+          rescue Legion::Apollo::Local::Graph::DatabaseUnavailable, Sequel::Error => e
             handle_exception(e, level: :error, operation: 'apollo.local.graph.delete_relationship', relationship_id: id)
             { success: false, error: e.message }
           end
@@ -209,12 +219,14 @@ module Legion
           # @param depth [Integer] maximum traversal depth (default 3, max 10)
           # @param direction [Symbol] :outbound (default) or :inbound
           # @return [Hash] { success:, nodes:, edges:, count: }
-          def traverse(entity_id:, relation_type: nil, depth: 3, direction: :outbound) # rubocop:disable Metrics/MethodLength,Metrics/AbcSize
-            max_depth = [depth.to_i.clamp(1, 10), 10].min
+          def traverse(entity_id:, relation_type: nil, depth: nil, direction: :outbound, **) # rubocop:disable Metrics/MethodLength,Metrics/AbcSize
+            connection = graph_connection
+            depth ||= Legion::Settings[:apollo][:local][:graph][:default_depth]
+            max_depth = depth.to_i.clamp(0, 10)
             rel_filter = relation_type&.to_s&.upcase
 
-            visited_ids, edge_rows = run_traversal(entity_id, rel_filter, max_depth, direction)
-            entity_rows = visited_ids.empty? ? [] : db[:local_entities].where(id: visited_ids).all
+            visited_ids, edge_rows = run_traversal(connection, entity_id, rel_filter, max_depth, direction)
+            entity_rows = Legion::Data::Model::Local::Apollo::Entity.on(database: connection).where(id: visited_ids).all
 
             {
               success: true,
@@ -222,7 +234,7 @@ module Legion
               edges:   edge_rows.map   { |r| decode_relationship(r) },
               count:   entity_rows.size
             }
-          rescue DatabaseUnavailable, Sequel::Error => e
+          rescue Legion::Apollo::Local::Graph::DatabaseUnavailable, Sequel::Error => e
             handle_exception(
               e,
               level:         :error,
@@ -237,7 +249,7 @@ module Legion
 
           private
 
-          def run_traversal(start_id, rel_filter, max_depth, direction) # rubocop:disable Metrics/MethodLength
+          def run_traversal(connection, start_id, rel_filter, max_depth, direction) # rubocop:disable Metrics/MethodLength
             visited   = Set.new([start_id])
             frontier  = [start_id]
             edge_rows = []
@@ -245,7 +257,7 @@ module Legion
             max_depth.times do
               break if frontier.empty?
 
-              rows = fetch_frontier_edges(frontier, rel_filter, direction)
+              rows = fetch_frontier_edges(connection, frontier, rel_filter, direction)
               edge_rows.concat(rows)
               frontier = next_frontier_ids(rows, direction).reject { |neighbor_id| visited.include?(neighbor_id) }.uniq
               frontier.each { |neighbor_id| visited.add(neighbor_id) }
@@ -254,10 +266,12 @@ module Legion
             [visited.to_a, edge_rows.uniq { |r| r[:id] }]
           end
 
-          def fetch_frontier_edges(frontier, rel_filter, direction)
-            ds = case direction
-                 when :inbound then db[:local_relationships].where(target_entity_id: frontier)
-                 else               db[:local_relationships].where(source_entity_id: frontier)
+          def fetch_frontier_edges(connection, frontier, rel_filter, direction)
+            edges = Legion::Data::Model::Local::Apollo::Relationship.on(database: connection)
+            ds = if direction == :inbound
+                   edges.where(target_entity_id: frontier)
+                 else
+                   edges.where(source_entity_id: frontier)
                  end
             ds = ds.where(relation_type: rel_filter) if rel_filter
             ds.all
@@ -281,8 +295,18 @@ module Legion
             { success: false, error: :invalid_relation_type }
           end
 
-          def existing_relationship(source_id, target_id, relation_type)
-            db[:local_relationships].where(
+          def store_relationship(connection, source_id, target_id, relation_type, attributes)
+            existing = existing_relationship(connection, source_id, target_id, relation_type)
+            return deduplicated_relationship(existing) if existing
+
+            row = relationship_row(source_id, target_id, relation_type, attributes)
+            id = Legion::Data::Model::Local::Apollo::Relationship.on(database: connection).insert(row)
+            log.info { "Legion::Apollo::Local::Graph created relationship id=#{id} relation_type=#{relation_type}" }
+            { success: true, id: id }
+          end
+
+          def existing_relationship(connection, source_id, target_id, relation_type)
+            Legion::Data::Model::Local::Apollo::Relationship.on(database: connection).where(
               source_entity_id: source_id,
               target_entity_id: target_id,
               relation_type:    relation_type
@@ -297,12 +321,6 @@ module Legion
             { success: true, id: existing[:id], mode: :deduplicated }
           end
 
-          def insert_relationship(source_id, target_id, relation_type, attributes)
-            db.transaction do
-              db[:local_relationships].insert(relationship_row(source_id, target_id, relation_type, attributes))
-            end
-          end
-
           def relationship_row(source_id, target_id, relation_type, attributes)
             now = timestamp
             {
@@ -315,61 +333,41 @@ module Legion
             }
           end
 
-          def handle_duplicate_relationship(source_id, target_id, relation_type)
-            existing = existing_relationship(source_id, target_id, relation_type)
+          def handle_duplicate_relationship(connection, source_id, target_id, relation_type)
+            existing = existing_relationship(connection, source_id, target_id, relation_type)
             return deduplicated_relationship(existing) if existing
 
             nil
           end
 
           def delete_entity_transaction(id)
-            result = nil
-            db.transaction do
-              result = existing_entity?(id) ? delete_existing_entity(id) : missing_entity_result
-              raise Sequel::Rollback unless result[:success]
+            connection = graph_connection
+            connection.transaction do
+              entities = Legion::Data::Model::Local::Apollo::Entity.on(database: connection)
+              next({ success: false, error: :not_found }) unless entities.first(id: id)
+
+              Legion::Data::Model::Local::Apollo::Relationship.on(database: connection)
+                                                              .where(Sequel.or(source_entity_id: id,
+                                                                               target_entity_id: id)).delete
+              delete_entity_row(connection: connection, id: id)
+              { success: true, id: id }
             end
-            result
           end
 
-          def existing_entity?(id)
-            !db[:local_entities].where(id: id).first.nil?
+          def delete_entity_row(connection:, id:)
+            Legion::Data::Model::Local::Apollo::Entity.on(database: connection).where(id: id).delete
           end
 
-          def delete_existing_entity(id)
-            delete_entity_relationships(id)
-            delete_entity_row(id)
-            { success: true, id: id }
-          end
-
-          def missing_entity_result
-            { success: false, error: :not_found }
-          end
-
-          def delete_entity_relationships(id)
-            db[:local_relationships].where(source_entity_id: id).delete
-            db[:local_relationships].where(target_entity_id: id).delete
-          end
-
-          def delete_entity_row(id)
-            db[:local_entities].where(id: id).delete
-          end
-
-          def relationship_both_directions(entity_id)
-            src = db[:local_relationships].where(source_entity_id: entity_id)
-            tgt = db[:local_relationships].where(target_entity_id: entity_id)
-            # Sequel union for SQLite
-            src.union(tgt)
-          end
-
-          def db
+          def graph_connection
             unless defined?(Legion::Data::Local) && Legion::Data::Local.connected?
-              raise DatabaseUnavailable, 'local database unavailable'
+              raise Legion::Apollo::Local::Graph::DatabaseUnavailable, 'local database unavailable'
             end
 
             connection = Legion::Data::Local.connection
-            return connection if connection && !(connection.respond_to?(:closed?) && connection.closed?)
+            raise Legion::Apollo::Local::Graph::DatabaseUnavailable, 'local database unavailable' unless connection
 
-            raise DatabaseUnavailable, 'local database unavailable'
+            require 'legion/apollo/local/models'
+            connection
           end
 
           def timestamp
@@ -380,18 +378,20 @@ module Legion
             return '{}' if obj.nil? || obj.empty?
 
             Legion::JSON.dump(obj)
-          rescue StandardError => e
-            handle_exception(e, level: :debug, operation: 'apollo.local.graph.encode')
-            '{}'
           end
 
           def decode(json_str)
             return {} if json_str.nil? || json_str.strip.empty?
 
-            Legion::JSON.parse(json_str, symbolize_names: true)
-          rescue StandardError => e
-            handle_exception(e, level: :debug, operation: 'apollo.local.graph.decode')
+            Legion::JSON.load(json_str)
+          rescue Legion::JSON::ParseError => e
+            handle_exception(e, level: :warn, operation: 'apollo.local.graph.decode')
             {}
+          end
+
+          def entity_results(rows:)
+            log.debug { "Legion::Apollo::Local::Graph found entities count=#{rows.size}" }
+            { success: true, entities: rows.map { |row| decode_entity(row) }, count: rows.size }
           end
 
           def decode_entity(row)

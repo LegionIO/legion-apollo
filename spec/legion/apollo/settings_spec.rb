@@ -38,6 +38,12 @@ RSpec.describe Legion::Apollo::Settings do
       expect(defaults[:local][:min_confidence]).to eq(0.3)
     end
 
+    it 'keeps independent limits for version history, tag queries, promotion and reference approval' do
+      expect(defaults[:versioning][:max_chain_depth]).to eq(50)
+      expect(defaults[:local]).to include(tag_query_limit: 50, promotion_min_confidence: 0.6,
+                                          reference_max_bytes: 262_144)
+    end
+
     it 'does not expose unused transport and timeout settings' do
       expect(defaults).not_to have_key(:transport_mode)
       expect(defaults).not_to have_key(:query_timeout)
