@@ -9,7 +9,7 @@
 ### Changed
 - Reserve SQLite's writer before replacing an existing full-text index entry so a concurrent Memory flush can finish before the tracker update.
 - Read confidence, similarity, inference visibility, history, graph and excerpt defaults from Apollo settings. Preserve explicit zero scores, false filters and partial overrides. Standalone reference approval leaves host settings untouched.
-- Test local model operations against the final `legion-data` 1.11.12 companion revision in CI and security checks.
+- Use the released `legion-data` gem for local model checks in CI and security scans.
 - Use named local Apollo models on the active SQLite connection for knowledge, full-text search, source links and graph operations. Local storage requires `legion-data` 1.11.12 or later.
 - Publish JSON to the `legion.apollo` exchange using the query, ingest and writeback bindings in `lex-apollo`. Require broker confirmation before reporting asynchronous success. Remote publication requires `legion-transport` 1.4.32 or later.
 - Register Apollo defaults with `legion-settings` 1.4.5 or later. Follow live adapter readiness and apply `apollo.local.default_query_scope` to the GAIA retrieval runner.
