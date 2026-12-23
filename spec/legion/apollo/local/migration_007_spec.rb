@@ -41,16 +41,20 @@ RSpec.describe 'local knowledge source index' do
                            identity_canonical_name: nil)
                     .select(:content, :created_at, :access_scope, :tags, :source_channel).reverse_order(:id).limit(2)
 
+    # Older SQLite adapters ignore Dataset#explain's query_plan option.
+    plan = recent.with_sql("EXPLAIN QUERY PLAN #{recent.sql}")
+    source_index = a_string_including('idx_local_knowledge_source')
+    expect(plan.map(:detail)).not_to include(source_index)
     migrate(version: 7)
-    expect(recent.explain(query_plan: true)).to include('idx_local_knowledge_source')
+    expect(plan.map(:detail)).to include(source_index)
     expect(recent.map { |row| row[:content] }).to eq(%w[entry-2 entry-1])
     expect(entries.order(:id).all).to eq(before)
 
     migrate(version: 6)
-    expect(recent.explain(query_plan: true)).not_to include('idx_local_knowledge_source')
+    expect(plan.map(:detail)).not_to include(source_index)
     expect(entries.order(:id).all).to eq(before)
     migrate(version: 7)
-    expect(recent.explain(query_plan: true)).to include('idx_local_knowledge_source')
+    expect(plan.map(:detail)).to include(source_index)
     expect(entries.order(:id).all).to eq(before)
   end
 end
