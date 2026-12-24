@@ -59,6 +59,8 @@ The writeback publisher uses `legion.apollo.writeback.store` for a vectorized do
 
 `Legion::Apollo.start` starts the local store when `Legion::Data::Local` is connected and both `apollo.enabled` and `apollo.local.enabled` are true. In a standalone process, require `legion/data/local` and call `Legion::Data::Local.setup(database: path)` first. Apollo registers its migrations before loading the `Legion::Data::Model::Local::Apollo` models. After replacing the SQLite connection, call `Legion::Apollo::Local.start` again before querying or writing.
 
+Look for `action=gaia_llm_call source=legion-apollo operation=local api=embed` at the `ANY` log level. Apollo writes this marker immediately before asking the LLM to embed text. `input_bytes` measures the normalized text in bytes. Reusing an existing entry, saving a GAIA snapshot or skipping an unavailable provider produces no marker.
+
 Migration 007 adds an index for recent local entries with a source channel and agent.
 It lets the local task observer read a bounded history without scanning unrelated
 knowledge. Existing content, access scopes and expiration dates are unchanged.
