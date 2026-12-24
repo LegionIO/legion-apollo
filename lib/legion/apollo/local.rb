@@ -647,15 +647,20 @@ module Legion
         def generate_embedding(content:)
           return unless embedding_available?
 
-          result = Legion::LLM.embed(normalize_text_input(content))
-          vector = result.is_a?(Hash) ? result[:vector] : result
-          vector if vector.is_a?(Array) && vector.any?
+          text = normalize_text_input(content)
+          log.unknown "action=gaia_llm_call source=legion-apollo operation=local api=embed input_bytes=#{text.bytesize}"
+          embedding_vector(result: Legion::LLM.embed(text))
         rescue FrozenError
           raise
         rescue *embedding_errors => e
           failure = Legion::Apollo::Helpers::GaiaState::PrivateError.new(error_class: e.class.name)
           handle_exception(failure, level: :warn, operation: 'apollo.local.generate_embedding')
           nil
+        end
+
+        def embedding_vector(result:, **)
+          vector = result.is_a?(Hash) ? result[:vector] : result
+          vector if vector.is_a?(Array) && vector.any?
         end
 
         # The optional embedding provider may be installed after Apollo loads.

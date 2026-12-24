@@ -2,7 +2,7 @@
 
 Apollo is the LegionIO knowledge client. It gives extensions one API for writing, retrieving, and merging knowledge across the global Apollo service and the node-local SQLite store.
 
-**Version**: 0.5.15
+**Version**: 0.5.16
 
 Add `gem 'legion-apollo'` to your Gemfile and run `bundle install`. The client uses `legion-settings` 1.4.5 or later. Start the optional adapters you need before the first request. The local store uses `legion-data` 1.11.12 or later. Remote publication uses `legion-transport` 1.4.32 or later.
 
@@ -58,6 +58,12 @@ The writeback publisher uses `legion.apollo.writeback.store` for a vectorized do
 ## Local Store
 
 `Legion::Apollo.start` starts the local store when `Legion::Data::Local` is connected and both `apollo.enabled` and `apollo.local.enabled` are true. In a standalone process, require `legion/data/local` and call `Legion::Data::Local.setup(database: path)` first. Apollo registers its migrations before loading the `Legion::Data::Model::Local::Apollo` models. After replacing the SQLite connection, call `Legion::Apollo::Local.start` again before querying or writing.
+
+Look for `action=gaia_llm_call source=legion-apollo operation=local api=embed` at the `ANY` log level. Apollo writes this marker immediately before asking the LLM to embed text. `input_bytes` measures the normalized text in bytes. Reusing an existing entry, saving a GAIA snapshot or skipping an unavailable provider produces no marker.
+
+Migration 007 adds an index for recent local entries with a source channel and agent.
+It lets the local task observer read a bounded history without scanning unrelated
+knowledge. Existing content, access scopes and expiration dates are unchanged.
 
 Features:
 - Content-hash dedup (MD5 of normalized content)

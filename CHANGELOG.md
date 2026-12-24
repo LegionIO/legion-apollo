@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.5.16] - 2026-12-23
+
+### Added
+- Log each local embedding attempt at `ANY` with the normalized input size. GAIA snapshots and unavailable providers produce no call marker.
+
+### Fixed
+- Index local SQLite records by source channel, source agent and inference flag. Reading recent technical outcomes can now skip unrelated knowledge. Migration 007 adds only the index and can be rolled back without rewriting entries.
+
 ## [0.5.15] - 2026-12-18
 
 ### Added

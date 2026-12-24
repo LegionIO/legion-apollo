@@ -156,10 +156,23 @@ RSpec.describe 'Apollo::Local ingest' do
   end
 
   it 'stores embedding as nil when LLM is unavailable' do
+    expect(Legion::Apollo::Local.log).not_to receive(:unknown)
     Legion::Apollo::Local.ingest(content: 'no embedding', tags: [])
     row = Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).first
     expect(row[:embedding]).to be_nil
     expect(row[:embedded_at]).to be_nil
+  end
+
+  it 'marks the normalized byte count immediately before embedding and skips duplicate content' do
+    stub_const('Legion::LLM', Module.new)
+    allow(Legion::LLM).to receive(:can_embed?).and_return(true)
+    marker = 'action=gaia_llm_call source=legion-apollo operation=local api=embed input_bytes=5'
+    expect(Legion::Apollo::Local.log).to receive(:unknown).with(marker).once.ordered
+    expect(Legion::LLM).to receive(:embed).with('café').once.ordered.and_return(vector: [0.6, 0.8])
+
+    2.times do
+      expect(Legion::Apollo::Local.ingest(content: "ca\u0000fé")).to include(success: true)
+    end
   end
 
   it 'stores embedding when LLM is available' do
