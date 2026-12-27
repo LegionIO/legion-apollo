@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.5.17] - 2026-12-27
+
+### Changed
+- Remove the obsolete version and developer-specific parent path from the agent guide.
+
 ## [0.5.16] - 2026-12-23
 
 ### Added

@@ -1,13 +1,6 @@
 # legion-apollo
 
-**Parent**: `/Users/miverso2/rubymine/legion/CLAUDE.md`
-
-## What is legion-apollo?
-
 Core library gem (loaded on every LegionIO node) that provides the Apollo knowledge store client API. Extracts client-side Apollo code from `lex-apollo` (extension) so all nodes can read/write knowledge without running the full Apollo extension.
-
-**Version**: 0.3.2
-**GitHub**: https://github.com/LegionIO/legion-apollo
 
 ## Architecture
 
