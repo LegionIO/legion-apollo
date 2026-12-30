@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.5.20] - 2026-12-30
+
+### Changed
+- Replace the local-store monolith with focused owners and individual native Data model files, keeping supported public calls and migration history intact.
+- Share indexed knowledge/source persistence and remove the conditional source-write mode and connection-forwarding helpers.
+- Validate technical event shapes once with compiled identifier patterns and a positive native task ID; retain exact receipt replay and predecessor checks.
+- Inspect only knowledge newer than an accepted publication head after durable activation, avoiding repeated lifetime history decoding. Migration 009 indexes existing event-ID receipt lookups without rewriting history.
+- Use INFO for local embedding-attempt diagnostics and consolidate tag decoding without changing configured visibility controls or ordinary RAG results.
+
+### Fixed
+- Preserve existing comparison semantics for nonnumeric requesting principal IDs.
+
 ## [0.5.19] - 2026-12-30
 
 ### Changed
@@ -28,7 +40,7 @@
 ## [0.5.16] - 2026-12-23
 
 ### Added
-- Log each local embedding attempt at `ANY` with the normalized input size. GAIA snapshots and unavailable providers produce no call marker.
+- Log each local embedding attempt with the normalized input size (current severity: `INFO`). GAIA snapshots and unavailable providers produce no call marker.
 
 ### Fixed
 - Index local SQLite records by source channel, source agent and inference flag. Reading recent technical outcomes can now skip unrelated knowledge. Migration 007 adds only the index and can be rolled back without rewriting entries.

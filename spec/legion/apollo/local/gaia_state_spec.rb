@@ -177,12 +177,12 @@ RSpec.describe Legion::Apollo::Local, 'private GAIA state' do
     original = Sequel::DatabaseError.new('synthetic private bytes')
     original.wrapped_exception = IOError.new('private driver details')
     original.set_backtrace(['/private/context/driver.rb:9:in synthetic_failure'])
-    allow(described_class).to receive(:sync_fts!).and_raise(original)
+    allow(Legion::Data::Model::Local::Apollo::KnowledgeFts).to receive(:on).and_raise(original)
     expect(described_class).to receive(:handle_exception) do |error, level:, operation:, **|
       expect(error).to be_a(Legion::Apollo::Helpers::GaiaState::PrivateError)
       expect(error.message).to include('Sequel::DatabaseError')
       expect(error.message).not_to include('synthetic private bytes')
-      expect(error.backtrace).to contain_exactly(match(/\Alocal\.rb:\d+:/))
+      expect(error.backtrace).to contain_exactly(match(/\A\w+\.rb:\d+:/))
       expect(error.cause).to be_nil
       expect(error.instance_variables).to be_empty
       serialized = Marshal.dump(error)
@@ -195,9 +195,10 @@ RSpec.describe Legion::Apollo::Local, 'private GAIA state' do
     expect(save_snapshot).to eq(success: false, error: :gaia_storage_unavailable)
     expect(Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).count).to eq(0)
 
-    allow(described_class).to receive(:sync_fts!).and_raise(NoMethodError, 'programming failure')
+    allow(Legion::Data::Model::Local::Apollo::KnowledgeFts).to receive(:on).and_raise(NoMethodError,
+                                                                                      'programming failure')
     expect { save_snapshot }.to raise_error(NoMethodError, 'programming failure')
-    allow(described_class).to receive(:sync_fts!).and_raise(ArgumentError, 'invalid keyword')
+    allow(Legion::Data::Model::Local::Apollo::KnowledgeFts).to receive(:on).and_raise(ArgumentError, 'invalid keyword')
     expect { save_snapshot }.to raise_error(ArgumentError, 'invalid keyword')
     expect { described_class.ingest(content: 'ordinary entry') }.to raise_error(ArgumentError, 'invalid keyword')
     expect(Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).count).to eq(0)
@@ -219,14 +220,14 @@ RSpec.describe Legion::Apollo::Local, 'private GAIA state' do
   end
 
   it 'keeps private recovery failures and their causes out of the async logging queue' do
-    allow(described_class).to receive(:snapshot_rows) do
+    allow(Legion::Data::Model::Local::Apollo::Knowledge).to receive(:on) do
       Legion::JSON.load('synthetic corrupt barrier')
     end
     expect(described_class).to receive(:handle_exception) do |error, level:, operation:, **|
       expect(error.message).to include('Legion::JSON::ParseError')
       expect(error.cause).to be_nil
       expect(Marshal.dump(error)).not_to include('synthetic corrupt barrier')
-      expect(error.backtrace).to contain_exactly(match(/\Alocal\.rb:\d+:/))
+      expect(error.backtrace).to contain_exactly(match(/\A\w+\.rb:\d+:/))
       expect(level).to eq(:warn)
       expect(operation).to eq(:apollo_gaia_entries)
     end
@@ -285,7 +286,6 @@ RSpec.describe Legion::Apollo::Local, 'private GAIA state' do
     damaged = described_class.ingest(content: 'damaged row', tags: ['public'])
     entries = Legion::Data::Model::Local::Apollo::Knowledge.on(database: db)
     entries.where(id: damaged[:id]).update(tags: '[')
-    expect(described_class).to receive(:query_by_tags_via_ruby).and_call_original
     fallback = described_class.query_by_tags(tags: ['public'], limit: nil)
     expect(fallback[:results].map { |row| row[:id] }).to eq([ordinary[:id]])
   end

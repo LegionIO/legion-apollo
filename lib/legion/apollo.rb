@@ -86,46 +86,18 @@ module Legion
         end
       end
 
-      def ingest(content:, tags: [], scope: :global, access_scope: 'global', **opts) # rubocop:disable Metrics/MethodLength,Metrics/AbcSize,Metrics/CyclomaticComplexity,Metrics/PerceivedComplexity
+      def ingest(content:, tags: [], scope: :global, access_scope: 'global', **options)
         return not_started_error unless started?
 
-        input = opts.merge(tags: tags, content: content, access_scope: access_scope)
+        input = options.merge(tags: tags, content: content, access_scope: access_scope)
         if Legion::Apollo::Helpers::GaiaState.restricted?(payload: input)
-          return { success: false, error: :private_gaia_state }
+          return { success: false,
+                   error:   :private_gaia_state }
         end
+        raise ArgumentError, 'publication requires local scope' unless options[:publication].nil? || scope == :local
+        return Legion::Apollo::Local.ingest(**input, scope: :local) unless options[:publication].nil?
 
-        unless opts[:publication].nil?
-          raise ArgumentError, 'conditional publication requires local scope' unless scope == :local
-
-          return Legion::Apollo::Local.ingest(
-            content: content, tags: tags, access_scope: access_scope, scope: :local, **opts
-          )
-        end
-        normalized_tags = Legion::Apollo::Helpers::TagNormalizer.normalize(tags: Array(tags))
-        normalized_content = normalize_text_input(content)
-        normalized_raw_content = normalize_raw_content_input(opts[:raw_content], fallback: normalized_content)
-        payload = { **inject_identity_context(opts), content: normalized_content,
-                    raw_content: normalized_raw_content, tags: normalized_tags, access_scope: access_scope }
-        log.info do
-          "Apollo ingest requested scope=#{scope} content_length=#{payload[:content].to_s.length} " \
-            "tags=#{payload[:tags].size} source_channel=#{payload[:source_channel]}"
-        end
-        log.debug do
-          "Apollo ingest scope=#{scope} tags=#{payload[:tags].size} source_channel=#{payload[:source_channel]}"
-        end
-
-        case scope
-        when :local then ingest_local(payload)
-        when :all   then ingest_all(payload)
-        else
-          if co_located_writer?
-            direct_ingest(payload)
-          elsif transport_available?
-            publish_ingest(payload)
-          else
-            { success: false, error: :no_path_available }
-          end
-        end
+        ingest_scope(normalized_ingest(input), scope)
       end
 
       def retrieve(text:, limit: nil, scope: :global, **)
@@ -345,15 +317,10 @@ module Legion
         entries.map { |entry| normalize_local_entry(entry) }
       end
 
-      def normalize_local_entry(entry) # rubocop:disable Metrics/AbcSize
-        content = entry[:content] || entry[:summary]
-        hash = entry[:content_hash] || Digest::MD5.hexdigest(content.to_s.strip.downcase.gsub(/\s+/, ' '))
-        normalized = { id: entry[:id], content: content, raw_content: entry[:raw_content] || content,
-                       content_hash: hash,
-                       confidence: entry[:confidence] || Legion::Settings[:apollo][:confidence][:missing],
-                       content_type: 'fact', tags: normalize_local_entry_tags(entry), source: :local,
-                       valid_from: entry[:valid_from], valid_to: entry[:valid_to] }
-        normalized.merge(normalized_source_metadata(entry)).merge(entry.slice(:summary))
+      def normalize_local_entry(entry)
+        local = entry.merge(content: entry[:content] || entry[:summary])
+        normalize_entry(local, tags: normalize_local_entry_tags(entry), content_type: 'fact', source: :local)
+          .merge(entry.slice(:summary))
       end
 
       def normalize_local_entry_tags(entry)
@@ -371,12 +338,17 @@ module Legion
       end
 
       def normalize_global_entry(entry)
-        { id: entry[:id], content: entry[:content], raw_content: normalized_raw_content(entry),
+        normalize_entry(entry, tags: Array(entry[:tags]), content_type: entry[:content_type] || 'fact', source: :global)
+      end
+
+      def normalize_entry(entry, tags:, content_type:, source:)
+        base = { id: entry[:id], valid_from: entry[:valid_from], valid_to: entry[:valid_to] }
+        base.merge(normalized_source_metadata(entry)).merge(
+          content: entry[:content], raw_content: normalized_raw_content(entry),
           content_hash: normalized_content_hash(entry),
           confidence: entry[:confidence] || Legion::Settings[:apollo][:confidence][:missing],
-          content_type: entry[:content_type] || 'fact', tags: Array(entry[:tags]), source: :global,
-          valid_from: entry[:valid_from], valid_to: entry[:valid_to] }
-          .merge(normalized_source_metadata(entry))
+          content_type: content_type, tags: tags, source: source
+        )
       end
 
       def normalized_source_metadata(entry)
@@ -403,6 +375,33 @@ module Legion
                  .uniq { |e| e[:content_hash] }
 
         limit ? sorted.first(limit) : sorted
+      end
+
+      def normalized_ingest(input)
+        content = normalize_text_input(input[:content])
+        inject_identity_context(input).merge(
+          content: content, raw_content: normalize_raw_content_input(input[:raw_content], fallback: content),
+          tags: Legion::Apollo::Helpers::TagNormalizer.normalize(tags: Array(input[:tags]))
+        )
+      end
+
+      def ingest_scope(payload, scope)
+        log.info do
+          "Apollo ingest requested scope=#{scope} content_length=#{payload[:content].to_s.length} " \
+            "tags=#{payload[:tags].size} source_channel=#{payload[:source_channel]}"
+        end
+        case scope
+        when :local then ingest_local(payload)
+        when :all then ingest_all(payload)
+        else ingest_global(payload)
+        end
+      end
+
+      def ingest_global(payload)
+        return direct_ingest(payload) if co_located_writer?
+        return publish_ingest(payload) if transport_available?
+
+        { success: false, error: :no_path_available }
       end
 
       def ingest_local(payload)

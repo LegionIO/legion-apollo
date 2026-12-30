@@ -156,7 +156,7 @@ RSpec.describe 'Apollo::Local ingest' do
   end
 
   it 'stores embedding as nil when LLM is unavailable' do
-    expect(Legion::Apollo::Local.log).not_to receive(:unknown)
+    expect(Legion::Apollo::Local.log).not_to receive(:info).with(a_string_including('operation=local api=embed'))
     Legion::Apollo::Local.ingest(content: 'no embedding', tags: [])
     row = Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).first
     expect(row[:embedding]).to be_nil
@@ -167,7 +167,8 @@ RSpec.describe 'Apollo::Local ingest' do
     stub_const('Legion::LLM', Module.new)
     allow(Legion::LLM).to receive(:can_embed?).and_return(true)
     marker = 'action=gaia_llm_call source=legion-apollo operation=local api=embed input_bytes=5'
-    expect(Legion::Apollo::Local.log).to receive(:unknown).with(marker).once.ordered
+    allow(Legion::Apollo::Local.log).to receive(:info).and_call_original
+    expect(Legion::Apollo::Local.log).to receive(:info).with(marker).once.ordered
     expect(Legion::LLM).to receive(:embed).with('café').once.ordered.and_return(vector: [0.6, 0.8])
 
     2.times do
@@ -220,7 +221,8 @@ RSpec.describe 'Apollo::Local ingest' do
   end
 
   it 'rolls back the base row when FTS sync fails' do
-    allow(Legion::Apollo::Local).to receive(:sync_fts!).and_raise(Sequel::DatabaseError, 'fts failure')
+    allow(Legion::Data::Model::Local::Apollo::KnowledgeFts).to receive(:on).and_raise(Sequel::DatabaseError,
+                                                                                      'fts failure')
 
     result = Legion::Apollo::Local.ingest(content: 'broken fts write', tags: %w[test])
 

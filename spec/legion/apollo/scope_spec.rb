@@ -121,6 +121,7 @@ results: [{ id: 1, content: 'local fact', content_hash: 'abc', confidence: 0.8, 
                                                                      :source_provider, :source_channel))
         expect(result[:entries].last).not_to have_key(:source_agent)
         expect(result[:entries].map { |entry| entry[:id] }).to eq([10, 21])
+        expect(result[:entries].first).to include(valid_from: nil, valid_to: nil)
         expect(Legion::Apollo::Local).to have_received(:query).with(hash_including(domain: 'reference', tag_match: :all,
                                                                                    exclude_source_agents: ['excluded']))
       end

@@ -41,4 +41,4 @@ Ingest scope `:all` writes to both global and local paths; returns combined resu
 - All Legion:: namespace prefixes required (::Process, ::JSON, ::Data)
 - Optional dependencies (legion-data, legion-transport, legion-llm) guarded with `defined?()`
 - No DB calls in this gem for global store — server-side code stays in lex-apollo
-- `Apollo::Local` is the only DB-touching code in this gem (uses Data::Local SQLite)
+- `Apollo::Local` owns the selected SQLite lifecycle; table operations live in individual named `Legion::Data::Model::Local::Apollo` files under `lib/legion/data/models/local/apollo/`.

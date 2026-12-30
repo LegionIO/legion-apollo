@@ -62,6 +62,9 @@ RSpec.describe Legion::Apollo::Local, '.query access_scope filter' do
       row[:content]
     end)
       .to eq(['zero audience global'])
+    legacy = Legion::Apollo.retrieve(text: 'zero audience', scope: :local, requesting_principal_id: '0')
+    expect(legacy[:entries].map { |row| row[:content] })
+      .to contain_exactly('zero audience global', 'zero audience team')
   ensure
     Legion::Apollo.shutdown
   end

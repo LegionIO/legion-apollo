@@ -73,7 +73,7 @@ RSpec.describe 'Apollo local bounded history and conditional publications' do
     knowledge.where(id: 14).update(content: 'not JSON')
     expected = Legion::Apollo::Local.query_by_tags(**args)
     expect(expected[:results].map { |row| row[:id] }).to eq([14, 12])
-    allow(Legion::Apollo::Local).to receive(:history_rows).and_wrap_original do |original, **keywords|
+    allow(Legion::Data::Model::Local::Apollo::Knowledge).to receive(:on).and_wrap_original do |original, **keywords|
       original.call(**keywords).with_extend do
         def matching_tags(**)
           raise Sequel::DatabaseError, 'JSON SQL unavailable'
@@ -92,12 +92,16 @@ RSpec.describe 'Apollo local bounded history and conditional publications' do
     expect(Legion::Apollo::Local.query_by_tags(**filters,
 limit: 1)).to include(error: :protected_history, results: [], complete: false)
     allow(Legion::Apollo::Helpers::GaiaState).to receive(:protected_row?).and_return(false)
-    allow(Legion::Apollo::Local).to receive(:query_by_tags_via_sql).and_wrap_original do |original, **keywords|
-      original.call(**keywords).tap { allow(Legion::Data::Local).to receive(:connection).and_return(Sequel.sqlite) }
+    original_connection = db
+    change_source = -> { allow(Legion::Data::Local).to receive(:connection).and_return(Sequel.sqlite) }
+    allow(Legion::Data::Model::Local::Apollo::Knowledge).to receive(:on).and_wrap_original do |original, **keywords|
+      original.call(**keywords).with_extend do
+        define_method(:history_rows) { |**filters| super(**filters).tap { change_source.call } }
+      end
     end
     expect(Legion::Apollo::Local.query_by_tags(**filters)).to include(error: :source_changed, complete: false)
-    allow(Legion::Data::Local).to receive(:connection).and_return(db)
-    allow(Legion::Apollo::Local).to receive(:query_by_tags_via_sql).and_raise(Sequel::DatabaseError, 'unavailable')
+    allow(Legion::Data::Local).to receive(:connection).and_return(original_connection)
+    allow(Legion::Data::Model::Local::Apollo::Knowledge).to receive(:on).and_raise(Sequel::DatabaseError, 'unavailable')
     expect(Legion::Apollo::Local.query_by_tags(**filters)).to include(error: :storage_error, results: [],
                                                                       complete: false)
     Legion::Apollo::Local.shutdown
@@ -106,7 +110,7 @@ limit: 1)).to include(error: :protected_history, results: [], complete: false)
 
   it 'rejects malformed explicit restrictions instead of silently broadening the read' do
     [{ scope: {} }, { scope: false }, { publication_target: false }, { source_agent: 'é' },
-     { source_channel: '' }, { limit: nil }, { limit: 0 }, { limit: 1001 },
+     { source_channel: '' }, { exclude_situations: nil }, { limit: nil }, { limit: 0 }, { limit: 1001 },
      { order: :created_at }, { scan_limit: 4 }, { exclude_situations: ['bad'] },
      { exclude_situations: ["#{runner}#perform"], scan_limit: 1 }].each do |change|
       expect { Legion::Apollo::Local.query_by_tags(**filters, **change) }.to raise_error(ArgumentError)
@@ -158,7 +162,7 @@ limit: 1)).to include(error: :protected_history, results: [], complete: false)
     original_content = args[:content].dup
     entered = Queue.new
     release = Queue.new
-    allow(Legion::Apollo::Local).to receive(:validate_publication!).and_wrap_original do |original, **keywords|
+    allow(Legion::Apollo::Local::PublicationEvent).to receive(:new).and_wrap_original do |original, **keywords|
       original.call(**keywords).tap do
         entered << true
         release.pop
@@ -179,12 +183,16 @@ limit: 1)).to include(error: :protected_history, results: [], complete: false)
 
   it 'reopens committed receipts after lost acknowledgment without TTL, FTS or knowledge renewal' do
     first = event(number: 1)
-    allow(Legion::Apollo::Local).to receive(:persist_publication).and_wrap_original do |original, **args|
-      original.call(**args)
-      raise IOError, 'acknowledgment lost after commit'
+    allow(Legion::Apollo::Local::Publication).to receive(:new).and_wrap_original do |constructor, **keywords|
+      constructor.call(**keywords).tap do |operation|
+        allow(operation).to receive(:commit).and_wrap_original do |commit|
+          commit.call
+          raise IOError, 'acknowledgment lost after commit'
+        end
+      end
     end
     expect(Legion::Apollo::Local.ingest(**first)).to include(error: :publication_storage_error)
-    allow(Legion::Apollo::Local).to receive(:persist_publication).and_call_original
+    allow(Legion::Apollo::Local::Publication).to receive(:new).and_call_original
     row = knowledge.first
     Legion::Apollo::Local.shutdown
     db.disconnect
@@ -240,6 +248,17 @@ limit: 1)).to include(error: :protected_history, results: [], complete: false)
     expect(predecessor(event_id: 'f' * 64)).to include(error: :publication_history_unavailable, complete: false)
   end
 
+  it 'uses the durable head without decoding older knowledge while refusing a new unledgered append' do
+    legacy = event(number: 1)
+    expect(Legion::Apollo::Local.ingest(**legacy.except(:publication))).to include(success: true)
+    accepted = event(number: 2, predecessor: legacy[:publication][:event_id])
+    expect(Legion::Apollo::Local.ingest(**accepted)).to include(publication_status: :accepted)
+    knowledge.where(id: 1).update(content: 'old source no longer decodable')
+    expect(predecessor(event_id: 'f' * 64)[:publication_head]).to include(event_id: accepted[:publication][:event_id])
+    expect(Legion::Apollo::Local.ingest(**event(number: 3).except(:publication))).to include(success: true)
+    expect(predecessor(event_id: 'f' * 64)).to include(error: :publication_history_unavailable)
+  end
+
   it 'refuses importing a legacy event already committed to a different scope' do
     original = event(number: 1)
     expect(Legion::Apollo::Local.ingest(**original)).to include(success: true)
@@ -271,9 +290,19 @@ limit: 1)).to include(error: :protected_history, results: [], complete: false)
 
   it 'rolls back the complete publication on FTS failure and makes no embedding request' do
     allow(Legion::Apollo::Local).to receive(:generate_embedding).and_raise('unexpected embedding')
-    allow(Legion::Apollo::Local).to receive(:sync_fts!).and_raise(Sequel::DatabaseError, 'failed FTS')
+    allow(Legion::Data::Model::Local::Apollo::KnowledgeFts).to receive(:on).and_raise(Sequel::DatabaseError,
+                                                                                      'failed FTS')
     expect(Legion::Apollo::Local.ingest(**event(number: 1))).to include(error:              :publication_storage_error,
                                                                         publication_status: :unresolved)
+    expect(knowledge.count).to eq(0)
+    expect(receipts.count).to eq(0)
+  end
+
+  it 'rolls back conditional publication when the same source metadata insert fails' do
+    allow(Legion::Data::Model::Local::Apollo::SourceLink).to receive(:on).and_raise(Sequel::DatabaseError,
+                                                                                    'source unavailable')
+    result = Legion::Apollo::Local.ingest(**event(number: 1), source_uri: 'fixture://source')
+    expect(result).to include(error: :publication_storage_error, publication_status: :unresolved)
     expect(knowledge.count).to eq(0)
     expect(receipts.count).to eq(0)
   end
@@ -306,6 +335,8 @@ limit: 1)).to include(error: :protected_history, results: [], complete: false)
     Legion::Apollo.start
     expect(Legion::Apollo::Local.started?).to be true
     expect(adapter.registered_migrations).to include(apollo_local: Legion::Apollo::Local::MIGRATION_PATH)
+    index = adapter.connection.indexes(Legion::Data::Model::Local::Apollo::PublicationReceipt.table_name)
+    expect(index.fetch(:idx_local_publication_event_id)[:columns]).to eq([:event_id])
     expect(Legion::Data::Model::Local::Apollo::PublicationReceipt.on(database: adapter.connection).count).to eq(0)
     migrated = Legion::Data::Model::Local::Apollo::Knowledge.on(database: adapter.connection)
     expect(migrated.first).to eq(legacy)

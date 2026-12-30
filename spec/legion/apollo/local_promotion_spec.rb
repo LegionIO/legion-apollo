@@ -104,7 +104,6 @@ RSpec.describe Legion::Apollo::Local do
       end
 
       it 'falls back to Ruby filtering for SQL compatibility errors while the DB is usable' do
-        allow(described_class).to receive(:query_by_tags_via_ruby).and_call_original
         # SQLite's json_each raises on malformed JSON. Exercise the actual
         # compatibility path and prove it excludes damaged rows.
         Legion::Data::Model::Local::Apollo::Knowledge.on(database: db)
@@ -114,11 +113,6 @@ RSpec.describe Legion::Apollo::Local do
 
         expect(result[:success]).to be true
         expect(result[:results].map { |row| row[:content] }).to contain_exactly('matching row one', 'matching row two')
-        expect(described_class).to have_received(:query_by_tags_via_ruby).with(
-          connection: db,
-          tags:       %w[sensor calibration],
-          limit:      50
-        )
       end
     end
 
@@ -134,9 +128,6 @@ RSpec.describe Legion::Apollo::Local do
       end
 
       it 'returns not_started without querying SQL or Ruby fallback' do
-        expect(described_class).not_to receive(:query_by_tags_via_sql)
-        expect(described_class).not_to receive(:query_by_tags_via_ruby)
-
         result = described_class.query_by_tags(tags: %w[sensor calibration])
 
         expect(result[:success]).to be false
@@ -159,9 +150,6 @@ RSpec.describe Legion::Apollo::Local do
       end
 
       it 'returns not_started before SQL or Ruby fallback reads local_knowledge' do
-        expect(described_class).not_to receive(:query_by_tags_via_sql)
-        expect(described_class).not_to receive(:query_by_tags_via_ruby)
-
         result = described_class.query_by_tags(tags: %w[sensor calibration])
 
         expect(result[:success]).to be false
@@ -187,8 +175,6 @@ RSpec.describe Legion::Apollo::Local do
       end
 
       it 'does not fall back to Ruby filtering' do
-        expect(described_class).not_to receive(:query_by_tags_via_ruby)
-
         result = described_class.query_by_tags(tags: %w[sensor calibration])
 
         expect(result[:success]).to be false
