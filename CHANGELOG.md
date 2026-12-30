@@ -10,6 +10,7 @@
 - Preserve native publisher/source metadata through query normalization and local tier summaries without inferring missing lineage.
 - Honor explicit local source-exclusion and all-tag filters before ranking while preserving the existing local domain behavior.
 - Match the native global-only visibility contract for explicit requesting principal zero in local and merged queries.
+- Build the development SQLite adapter from source on Ruby 4.1 previews whose prebuilt native extension has an incompatible ABI; stable Ruby resolution is unchanged.
 - Preserve a local entry's original source agent when promoting it to the global receiver.
 
 ## [0.5.17] - 2026-12-27
