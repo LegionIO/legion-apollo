@@ -116,6 +116,8 @@ limit: 1)).to include(error: :protected_history, results: [], complete: false)
 
   it 'accepts one original task attempt and freezes the loser across delayed replay in either outcome order' do
     %w[success failure].each_with_index do |outcome, index|
+      release = nil
+      writer = nil
       initial = event(number: (index * 3) + 1)
       expect(Legion::Apollo::Local.ingest(**initial)).to include(publication_status: :accepted)
       prior = initial[:publication][:event_id]
@@ -142,7 +144,7 @@ limit: 1)).to include(error: :protected_history, results: [], complete: false)
       # A separate real scope keeps the reverse-order case independent.
       allow(self).to receive(:scope_digest).and_return('b' * 64)
     ensure
-      release << true
+      release&.push(true)
       writer&.join
     end
     expect(knowledge.count).to eq(4)
@@ -150,6 +152,8 @@ limit: 1)).to include(error: :protected_history, results: [], complete: false)
   end
 
   it 'persists the validated input snapshot when a caller mutates its original arguments while waiting' do
+    release = nil
+    writer = nil
     args = event(number: 1)
     original_content = args[:content].dup
     entered = Queue.new
@@ -169,7 +173,7 @@ limit: 1)).to include(error: :protected_history, results: [], complete: false)
     expect(knowledge.first[:content]).to eq(original_content)
     expect(receipts.first[:task_id]).to eq(1)
   ensure
-    release << true
+    release&.push(true)
     writer&.join
   end
 
@@ -275,6 +279,9 @@ limit: 1)).to include(error: :protected_history, results: [], complete: false)
   end
 
   it 'upgrades an old selected store and reopens the migration-preserving rollback schema through Data startup' do
+    adapter = nil
+    saved = nil
+    previous = nil
     adapter = Legion::Data::Local
     saved = adapter.instance_variables.to_h { |name| [name, adapter.instance_variable_get(name)] }
     selected_path = File.join(directory, 'selected.sqlite')
@@ -317,9 +324,11 @@ limit: 1)).to include(error: :protected_history, results: [], complete: false)
                                               raw_content: 'original bytes')
   ensure
     Legion::Apollo::Local.shutdown
-    adapter.shutdown
-    adapter.instance_variables.each { |name| adapter.remove_instance_variable(name) }
-    saved.each { |name, value| adapter.instance_variable_set(name, value) }
+    if adapter && saved
+      adapter.shutdown
+      adapter.instance_variables.each { |name| adapter.remove_instance_variable(name) }
+      saved.each { |name, value| adapter.instance_variable_set(name, value) }
+    end
     previous&.disconnect
   end
 
