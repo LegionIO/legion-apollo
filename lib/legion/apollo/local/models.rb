@@ -44,6 +44,12 @@ module Legion
             end
           end
 
+          # Minimal durable commitments for opt-in conditional local writes.
+          class PublicationReceipt < Sequel::Model(Legion::Data::Local.connection).Model(:local_knowledge_publication_receipts)
+            include Legion::Logging::Helper
+            extend Legion::Data::Model::Local
+          end
+
           # SQLite FTS5 external-content index keyed by the knowledge row ID.
           class KnowledgeFts < Sequel::Model(Legion::Data::Local.connection).Model(:local_knowledge_fts)
             include Legion::Logging::Helper

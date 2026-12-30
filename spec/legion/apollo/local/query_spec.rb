@@ -73,6 +73,39 @@ RSpec.describe 'Apollo::Local query' do
     expect(result[:results].map { |entry| entry[:content] }).to include('Bond state change')
   end
 
+  it 'filters sources and all tags before limiting and preserves existing domain and any-tag behavior' do
+    Legion::Apollo::Local.ingest(content: 'other conversation archive', tags: %w[archive thread_a],
+                                 knowledge_domain: 'conversation_history', source_agent: 'excluded')
+    Legion::Apollo::Local.ingest(content: 'other thread archive', tags: %w[archive thread_b],
+                                 knowledge_domain: 'conversation_history')
+    Legion::Apollo::Local.ingest(content: 'selected conversation archive', tags: %w[archive thread_a],
+                                 knowledge_domain: 'conversation_history', source_agent: 'éditeur-é')
+    Legion::Apollo.start
+    result = Legion::Apollo.retrieve(text: '', scope: :local, tags: %w[archive thread_a], tag_match: :all,
+                                     domain: 'conversation_history', exclude_source_agents: ['excluded'],
+                                     tier: :l0, limit: 1)
+    expect(result[:entries].first).to include(content: 'selected conversation archive', source_agent: 'éditeur-é')
+    expect(Legion::Apollo::Local.query(text: '', tags: %w[archive thread_a])[:count]).to eq(3)
+    expect(Legion::Apollo::Local.query(text: 'RabbitMQ')[:results].first[:knowledge_domain]).to be_nil
+  ensure
+    Legion::Apollo.shutdown
+  end
+
+  it 'keeps existing domainless local conversation archives available through the ordinary merged reader' do
+    tags = ['llm_conversation_history', 'conversation:original']
+    expect(Legion::Apollo::Local.ingest(
+             content: 'Original archived transcript', tags: tags, source_channel: 'llm_context_curator',
+             confidence: 0.75,
+             metadata: { source: 'conversation_history', conversation_id: 'original' }
+           )).to include(success: true)
+    Legion::Apollo.start
+    result = Legion::Apollo.retrieve(text: 'transcript', scope: :all, tags: tags, domain: 'conversation_history')
+    expect(result[:entries]).to contain_exactly(hash_including(content:        'Original archived transcript',
+                                                               source_channel: 'llm_context_curator'))
+  ensure
+    Legion::Apollo.shutdown
+  end
+
   it 'filters by min_confidence' do
     Legion::Apollo::Local.ingest(content: 'low confidence entry about queues', tags: %w[test], confidence: 0.1)
     result = Legion::Apollo::Local.query(text: 'queues', min_confidence: 0.5)

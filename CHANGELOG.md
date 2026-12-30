@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.5.18] - 2026-12-30
+
+### Added
+- Opt-in bounded source history through local `query_by_tags`, with fixed scope validation, pre-exclusion scan limits and explicit completeness/refusal results.
+- Conditional local publication receipts with atomic predecessor checks, durable exact replay and retained pending conflicts; migration 008 adds minimal technical commitments.
+
+### Fixed
+- Preserve native publisher/source metadata through query normalization and local tier summaries without inferring missing lineage.
+- Honor explicit local source-exclusion and all-tag filters before ranking while preserving the existing local domain behavior.
+- Match the native global-only visibility contract for explicit requesting principal zero in local and merged queries.
+- Preserve a local entry's original source agent when promoting it to the global receiver.
+
 ## [0.5.17] - 2026-12-27
 
 ### Changed

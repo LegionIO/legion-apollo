@@ -86,7 +86,7 @@ module Legion
         end
       end
 
-      def ingest(content:, tags: [], scope: :global, access_scope: 'global', **opts) # rubocop:disable Metrics/MethodLength,Metrics/AbcSize
+      def ingest(content:, tags: [], scope: :global, access_scope: 'global', **opts) # rubocop:disable Metrics/MethodLength,Metrics/AbcSize,Metrics/CyclomaticComplexity,Metrics/PerceivedComplexity
         return not_started_error unless started?
 
         input = opts.merge(tags: tags, content: content, access_scope: access_scope)
@@ -94,6 +94,13 @@ module Legion
           return { success: false, error: :private_gaia_state }
         end
 
+        unless opts[:publication].nil?
+          raise ArgumentError, 'conditional publication requires local scope' unless scope == :local
+
+          return Legion::Apollo::Local.ingest(
+            content: content, tags: tags, access_scope: access_scope, scope: :local, **opts
+          )
+        end
         normalized_tags = Legion::Apollo::Helpers::TagNormalizer.normalize(tags: Array(tags))
         normalized_content = normalize_text_input(content)
         normalized_raw_content = normalize_raw_content_input(opts[:raw_content], fallback: normalized_content)
@@ -254,7 +261,7 @@ module Legion
         end
         result = Legion::Apollo::Local.query(**payload.slice(:text, :limit, :min_confidence, :tags,
                                                              :tier, :include_inferences, :include_history,
-                                                             :as_of),
+                                                             :as_of, :domain, :tag_match, :exclude_source_agents),
                                             requesting_principal_id: payload[:requesting_principal_id])
         return result unless result[:success]
 
@@ -292,7 +299,7 @@ module Legion
           attempted = true
           local = Legion::Apollo::Local.query(**payload.slice(:text, :limit, :min_confidence, :tags,
                                                               :tier, :include_inferences, :include_history,
-                                                              :as_of),
+                                                              :as_of, :domain, :tag_match, :exclude_source_agents),
                                              requesting_principal_id: payload[:requesting_principal_id])
           if local[:success]
             any_success = true
@@ -334,7 +341,7 @@ module Legion
         payload.merge(text: normalized_text, query: normalized_text)
       end
 
-      def normalize_local_entries(entries) # rubocop:disable Metrics/AbcSize
+      def normalize_local_entries(entries) # rubocop:disable Metrics/AbcSize,Metrics/MethodLength
         entries.map do |e|
           content = e[:content] || e[:summary]
           hash = e[:content_hash] || Digest::MD5.hexdigest(content.to_s.strip.downcase.gsub(/\s+/, ' '))
@@ -342,6 +349,7 @@ module Legion
                     confidence: e[:confidence] || Legion::Settings[:apollo][:confidence][:missing],
                     content_type: 'fact', tags: normalize_local_entry_tags(e), source: :local,
                     valid_from: e[:valid_from], valid_to: e[:valid_to] }
+          entry.merge!(e.slice(:source_agent, :knowledge_domain, :source_context, :source_provider, :source_channel))
           entry[:summary] = e[:summary] if e.key?(:summary)
           entry
         end
@@ -367,6 +375,7 @@ module Legion
           confidence: entry[:confidence] || Legion::Settings[:apollo][:confidence][:missing],
           content_type: entry[:content_type] || 'fact', tags: Array(entry[:tags]), source: :global,
           valid_from: entry[:valid_from], valid_to: entry[:valid_to] }
+          .merge(entry.slice(:source_agent, :knowledge_domain, :source_context, :source_provider, :source_channel))
       end
 
       def normalized_raw_content(entry)

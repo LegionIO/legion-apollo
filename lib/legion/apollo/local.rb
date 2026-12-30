@@ -55,7 +55,11 @@ module Legion
           !@connection.nil? && data_local_available? && @connection.equal?(Legion::Data::Local.connection)
         end
 
-        def ingest(content:, tags: [], access_scope: 'global', **opts) # rubocop:disable Metrics/MethodLength,Metrics/AbcSize
+        def ingest(content:, tags: [], access_scope: 'global', publication: nil, **opts) # rubocop:disable Metrics/MethodLength,Metrics/AbcSize,Metrics/CyclomaticComplexity,Metrics/PerceivedComplexity
+          unless publication.nil?
+            return publication_ingest(content: content, tags: tags, options: opts.merge(access_scope: access_scope),
+                                      publication: publication)
+          end
           return not_started_error unless started?
           return private_state_error if private_write?(content: content, tags: tags, access_scope: access_scope,
                                                        options: opts)
@@ -70,9 +74,11 @@ module Legion
           return duplicate if duplicate
 
           persist_ingest(content: content, tags: tags, options: opts.merge(access_scope: access_scope))
-        rescue FrozenError
+        rescue ArgumentError, FrozenError
           raise
         rescue Sequel::Error, IOError, SystemCallError, RuntimeError, Legion::JSON::ParseError => e
+          raise unless publication.nil?
+
           failure = Legion::Apollo::Helpers::GaiaState::PrivateError.new(error_class: e.class.name)
           handle_exception(failure, level: :error, operation: 'apollo.local.ingest', tag_count: Array(tags).size)
           { success: false, error: e.message }
@@ -145,7 +151,19 @@ module Legion
         end
 
         # An explicit nil requests every visible match. Only an omitted limit uses the setting.
-        def query_by_tags(tags:, limit: :default, **) # rubocop:disable Metrics/MethodLength
+        # rubocop:disable Metrics/MethodLength,Metrics/AbcSize,Metrics/CyclomaticComplexity,Metrics/PerceivedComplexity,Metrics/ParameterLists
+        def query_by_tags(tags:, limit: :default, source_agent: nil, source_channel: nil,
+                          scope: nil, order: nil, scan_limit: nil, exclude_situations: [],
+                          publication_target: nil, **)
+          restricted = [source_agent, source_channel, scope, order, scan_limit,
+                        publication_target].any? { |value| !value.nil? } || exclude_situations != []
+          if restricted
+            options = { source_agent: source_agent, source_channel: source_channel, scope: scope, order: order,
+                        scan_limit: scan_limit, exclude_situations: exclude_situations,
+                        publication_target: publication_target }
+            validate_history_query!(tags: tags, limit: limit, options: options)
+            return scoped_tag_query(tags: tags, limit: limit, options: options)
+          end
           connection = local_db_connection
           return { success: false, error: :not_started } unless local_db_usable?(connection)
           if Legion::Apollo::Helpers::GaiaState.reserved_tags?(tags: tags)
@@ -158,16 +176,14 @@ module Legion
           end
 
           tag_query_result(connection: connection, tags: tags, limit: limit)
+        rescue ArgumentError
+          raise
         rescue Sequel::Error => e
-          handle_exception(
-            e,
-            level:     :error,
-            operation: 'apollo.local.query_by_tags',
-            tag_count: tags.size,
-            limit:     limit
-          )
+          handle_exception(e, level: :warn, operation: 'apollo.local.query_by_tags', tag_count: tags.size, limit: limit)
           { success: false, error: e.message }
         end
+
+        # rubocop:enable Metrics/MethodLength,Metrics/AbcSize,Metrics/CyclomaticComplexity,Metrics/PerceivedComplexity,Metrics/ParameterLists
 
         # In-process recovery only. Lifecycle barriers must survive the ordinary
         # knowledge TTL. Require the entire partition selector, including owner
@@ -230,6 +246,7 @@ module Legion
               valid_to:       entry[:valid_to],
               tags:           entry_tags + ['promoted_from_local'],
               source_channel: 'local_promotion',
+              source_agent:   entry[:source_agent],
               submitted_by:   "node:#{hostname}",
               confidence:     entry[:confidence],
               scope:          :global
@@ -605,7 +622,7 @@ module Legion
           raise
         end
 
-        def create_source_link(connection:, entry_id:, opts:)
+        def create_source_link(connection:, entry_id:, opts:, strict: false)
           source = opts.slice(:source_uri, :source_hash, :extraction_method)
           relevance = opts[:relevance_score] || Legion::Settings[:apollo][:local][:default_relevance_score]
           Legion::Data::Model::Local::Apollo::SourceLink.on(database: connection).insert(
@@ -613,6 +630,8 @@ module Legion
                          created_at: Time.now.utc.strftime('%Y-%m-%dT%H:%M:%S.%LZ'))
           )
         rescue Sequel::Error => e
+          raise if strict
+
           failure = Legion::Apollo::Helpers::GaiaState::PrivateError.new(error_class: e.class.name)
           handle_exception(failure, level: :warn, operation: :apollo_create_source_link)
         end
@@ -725,6 +744,12 @@ module Legion
           include_inferences = options.fetch(:include_inferences) { Legion::Settings[:apollo][:local][:include_inferences] }
           include_history = options.fetch(:include_history) { Legion::Settings[:apollo][:local][:include_history] }
           as_of = options[:as_of]
+          excluded_sources = Array(options[:exclude_source_agents])
+          unless excluded_sources.empty?
+            candidates = candidates.reject do |row|
+              excluded_sources.include?(row[:source_agent])
+            end
+          end
           candidates = candidates.select { |c| (c[:confidence] || 0) >= min_confidence }
           candidates = candidates.reject { |row| Legion::Apollo::Helpers::GaiaState.protected_row?(row: row) }
           candidates = candidates.select { |c| temporally_valid?(c, as_of) }
@@ -736,14 +761,14 @@ module Legion
             tag_set = Array(tags).map(&:to_s)
             candidates = candidates.select do |c|
               entry_tags = parse_tags(c[:tags])
-              tag_set.intersect?(entry_tags)
+              options[:tag_match].to_s == 'all' ? (tag_set - entry_tags).empty? : tag_set.intersect?(entry_tags)
             end
           end
           pid = options[:requesting_principal_id]
           if pid
             candidates = candidates.select do |c|
               scope = c[:access_scope] || 'global'
-              scope != 'private' || c[:identity_principal_id] == pid
+              pid.zero? ? scope == 'global' : scope != 'private' || c[:identity_principal_id] == pid
             end
           end
           candidates
@@ -809,6 +834,425 @@ module Legion
           nil
         end
 
+        def valid_task_reference?(reference:) # rubocop:disable Metrics/CyclomaticComplexity
+          return false unless reference.is_a?(Hash) && reference.keys.sort == %i[attempt_id scope_sha256 task_id]
+
+          id = reference[:task_id]
+          attempt = reference[:attempt_id]
+          id.is_a?(Integer) && id.between?(1, 9_223_372_036_854_775_807) &&
+            attempt.is_a?(String) && attempt.ascii_only? && attempt.match?(/\A[A-Za-z0-9_.:-]{0,128}\z/) &&
+            valid_digest?(value: reference[:scope_sha256])
+        end
+
+        def publication_target_digest(source_agent:, source_channel:, runner_class:, function:, scope_sha256:, **) # rubocop:disable Metrics/ParameterLists
+          Digest::SHA256.hexdigest(Legion::JSON.dump([source_agent, source_channel, runner_class.delete_prefix('::'),
+                                                      function.to_s, scope_sha256]))
+        end
+
+        def receipt_rows(connection:, target_sha256:)
+          Legion::Data::Model::Local::Apollo::PublicationReceipt.on(database: connection)
+                                                                .where(target_sha256: target_sha256)
+        end
+
+        def accepted_publication_head(rows:)
+          rows.where(state: 'accepted').order(Sequel.desc(:accepted_sequence)).first
+        end
+
+        def receipt_task_reference(receipt:)
+          { task_id: receipt[:task_id], attempt_id: receipt[:attempt_id], scope_sha256: receipt[:task_scope_sha256] }
+        end
+
+        def publication_head_projection(receipt:)
+          return unless receipt
+
+          { event_id: receipt[:event_id], task_reference: receipt_task_reference(receipt: receipt),
+            content_digest: receipt[:content_digest] }
+        end
+
+        def publication_receipt_projection(receipt:)
+          return unless receipt
+
+          publication_head_projection(receipt: receipt).merge(
+            state: receipt[:state], predecessor_event_id: receipt[:predecessor_event_id],
+            knowledge_id: receipt[:knowledge_id]
+          )
+        end
+
+        def publication_history(connection:, options:, response:) # rubocop:disable Metrics/AbcSize,Metrics/MethodLength
+          target = options[:publication_target].merge(options.slice(:source_agent, :source_channel))
+          digest = publication_target_digest(**target)
+          rows = receipt_rows(connection: connection, target_sha256: digest)
+          head = accepted_publication_head(rows: rows)
+          legacy = legacy_publication_head(connection: connection, target: target)
+          if legacy == :unavailable || unledgered_publication?(legacy: legacy, head: head, rows: rows) ||
+             cross_target_legacy?(legacy: legacy, connection: connection, target_sha256: digest)
+            return history_failure(error: :publication_history_unavailable)
+          end
+
+          projection = publication_head_projection(receipt: head)
+          projection ||= legacy[:projection].merge(legacy: true) if legacy
+          event = rows.first(event_id: target[:event_id])
+          response.merge(publication_head:    projection,
+                         publication_receipt: publication_receipt_projection(receipt: event))
+        rescue Sequel::DatabaseError => e
+          handle_exception(e, level: :warn, operation: :apollo_publication_history)
+          history_failure(error: :publication_history_unavailable)
+        end
+
+        def legacy_publication_head(connection:, target:) # rubocop:disable Metrics/MethodLength,Metrics/AbcSize,Metrics/CyclomaticComplexity,Metrics/PerceivedComplexity
+          newest = nil
+          history_rows(connection: connection, options: target).each do |row|
+            record = decode_history_content(content: row[:content])
+            return :unavailable unless record.is_a?(Hash) && record[:situation].is_a?(String)
+
+            runner, function = record[:situation].split('#', 2)
+            return :unavailable unless valid_operation?(runner: runner, function: function)
+            unless runner.delete_prefix('::') == target[:runner_class].delete_prefix('::') &&
+                   function == target[:function].to_s
+              next
+            end
+            return :unavailable unless valid_task_reference?(reference: record[:task_reference])
+            next unless record[:task_reference][:scope_sha256] == target[:scope_sha256]
+            return :unavailable if Legion::Apollo::Helpers::GaiaState.protected_row?(row: row)
+            return :unavailable unless valid_digest?(value: record[:event_id]) &&
+                                       record[:source_agent] == target[:source_agent] &&
+                                       record[:evidence] == 'technical_execution' &&
+                                       %w[success failure].include?(record[:outcome])
+
+            projection = { event_id: record[:event_id], task_reference: record[:task_reference],
+                           content_digest: Digest::SHA256.hexdigest(row[:content]) }
+            if newest && newest[:projection][:event_id] == projection[:event_id] && newest[:projection] != projection
+              return :unavailable
+            end
+
+            newest ||= { row: row, projection: projection }
+          end
+          newest
+        end
+
+        def cross_target_legacy?(legacy:, connection:, target_sha256:)
+          return false unless legacy
+
+          Legion::Data::Model::Local::Apollo::PublicationReceipt.on(database: connection)
+                                                                .where(event_id: legacy[:projection][:event_id])
+                                                                .exclude(target_sha256: target_sha256).any?
+        end
+
+        def unledgered_publication?(legacy:, head:, rows:)
+          return false unless head && legacy
+          return false if legacy[:row][:id] <= head[:knowledge_id]
+
+          receipt = rows.first(event_id: legacy[:projection][:event_id], state: 'accepted')
+          !receipt || publication_head_projection(receipt: receipt) != legacy[:projection] ||
+            receipt[:knowledge_id] != legacy[:row][:id]
+        end
+
+        def validate_publication!(content:, options:, publication:) # rubocop:disable Metrics/MethodLength,Metrics/AbcSize,Metrics/CyclomaticComplexity,Metrics/PerceivedComplexity
+          unless publication.is_a?(Hash) && publication.keys.sort == %i[event_id predecessor_event_id task_reference] &&
+                 valid_digest?(value: publication[:event_id]) &&
+                 valid_task_reference?(reference: publication[:task_reference]) &&
+                 (publication[:predecessor_event_id].nil? || valid_digest?(value: publication[:predecessor_event_id]))
+            raise ArgumentError, 'invalid publication receipt'
+          end
+          unless options[:scope] == :local && options[:access_scope] == 'private' && options.fetch(:is_inference,
+                                                                                                   false) == false &&
+                 %i[identity_principal_id identity_id identity_canonical_name parent_knowledge_id].all? do |key|
+                   options[key].nil?
+                 end &&
+                 options[:source_channel] == 'task_outcome'
+            raise ArgumentError, 'invalid publication projection'
+          end
+
+          validate_source!(value: options[:source_agent])
+          unless content.is_a?(String) && content.encoding == Encoding::UTF_8 && content.valid_encoding? &&
+                 normalize_text_input(content) == content
+            raise ArgumentError, 'publication content must be exact UTF-8 text'
+          end
+
+          record = Legion::JSON.load(content)
+          unless record.is_a?(Hash) && record[:event_id] == publication[:event_id] &&
+                 record[:source_agent] == options[:source_agent] &&
+                 record[:task_reference] == publication[:task_reference] &&
+                 record[:evidence] == 'technical_execution' &&
+                 %w[success failure].include?(record[:outcome]) && record[:situation].is_a?(String) &&
+                 !record.key?(:recorded_at) && !record.key?(:confidence)
+            raise ArgumentError, 'publication content does not match its receipt'
+          end
+
+          runner, function = record[:situation].split('#', 2)
+          raise ArgumentError, 'invalid publication operation' unless valid_operation?(runner:   runner,
+                                                                                       function: function)
+
+          target = options.slice(:source_agent, :source_channel).merge(
+            runner_class: runner, function: function, scope_sha256: publication[:task_reference][:scope_sha256]
+          )
+          { target: target, target_sha256: publication_target_digest(**target), content_digest: Digest::SHA256.hexdigest(content) }
+        rescue Legion::JSON::ParseError => e
+          raise ArgumentError, "invalid publication JSON: #{e.class}"
+        end
+
+        def snapshot_publication(publication:)
+          return publication unless publication.is_a?(Hash)
+
+          copy = publication.transform_values { |value| value.is_a?(String) ? value.dup : value }
+          reference = copy[:task_reference]
+          if reference.is_a?(Hash)
+            copy[:task_reference] = reference.transform_values { |value| value.is_a?(String) ? value.dup : value }
+          end
+          copy
+        end
+
+        def publication_ingest(content:, tags:, options:, publication:) # rubocop:disable Metrics/MethodLength,Metrics/AbcSize
+          content = content.dup if content.is_a?(String)
+          publication = snapshot_publication(publication: publication)
+          options = options.transform_values { |value| value.is_a?(String) ? value.dup : value }
+          context = validate_publication!(content: content, options: options, publication: publication)
+          tags = Legion::Apollo::Helpers::TagNormalizer.normalize(tags: Array(tags))
+          if private_write?(content: content, tags: tags, access_scope: options[:access_scope], options: options)
+            raise ArgumentError, 'protected publication'
+          end
+
+          connection = local_db_connection
+          return publication_failure(error: :publication_storage_error) unless local_db_usable?(connection)
+
+          persist_publication(content: content, tags: tags, options: options, publication: publication,
+                              connection: connection, context: context)
+        rescue ArgumentError
+          raise
+        rescue Sequel::Error, IOError, SystemCallError => e
+          handle_exception(e, level: :warn, operation: :apollo_publication_ingest)
+          publication_failure(error: :publication_storage_error)
+        end
+
+        def publication_failure(error:)
+          { success: false, error: error, publication_status: :unresolved }
+        end
+
+        def persist_publication(content:, tags:, options:, publication:, connection:, context:, **) # rubocop:disable Metrics/MethodLength,Metrics/ParameterLists
+          Legion::Apollo::Local::WRITE_MUTEX.synchronize do
+            unless connection.equal?(local_db_connection) && local_db_usable?(connection)
+              return publication_failure(error: :publication_storage_error)
+            end
+
+            result = connection.transaction(mode: :immediate) do
+              response = write_publication(content: content, tags: tags, options: options, publication: publication,
+                                           connection: connection, context: context)
+              unless connection.equal?(local_db_connection) && local_db_usable?(connection)
+                raise Sequel::DatabaseConnectionError,
+                      'publication source changed'
+              end
+
+              response
+            end
+            unless connection.equal?(local_db_connection) && local_db_usable?(connection)
+              return publication_failure(error: :publication_storage_error)
+            end
+
+            result
+          end
+        end
+
+        def publication_receipt_attributes(publication:, context:)
+          task = publication[:task_reference]
+          { target_sha256: context[:target_sha256], event_id: publication[:event_id],
+            content_digest: context[:content_digest],
+            task_scope_sha256: task[:scope_sha256], task_id: task[:task_id], attempt_id: task[:attempt_id],
+            predecessor_event_id: publication[:predecessor_event_id] }
+        end
+
+        def write_publication(content:, tags:, options:, publication:, connection:, context:) # rubocop:disable Metrics/MethodLength,Metrics/AbcSize,Metrics/CyclomaticComplexity,Metrics/PerceivedComplexity,Metrics/ParameterLists
+          rows = receipt_rows(connection: connection, target_sha256: context[:target_sha256])
+          attributes = publication_receipt_attributes(publication: publication, context: context)
+          receipt = Legion::Data::Model::Local::Apollo::PublicationReceipt.on(database: connection)
+                                                                          .first(event_id: publication[:event_id])
+          if receipt
+            return publication_failure(error: :conflicting_publication) unless attributes.all? do |key, value|
+              receipt[key] == value
+            end
+            return acknowledge_publication(receipt: receipt, rows: rows) if receipt[:state] == 'accepted'
+          end
+          legacy = legacy_publication_head(connection: connection, target: context[:target])
+          head = accepted_publication_head(rows: rows)
+          if legacy == :unavailable || unledgered_publication?(legacy: legacy, head: head, rows: rows) ||
+             cross_target_legacy?(legacy: legacy, connection: connection, target_sha256: context[:target_sha256])
+            return publication_failure(error: :publication_history_unavailable)
+          end
+
+          head ||= import_legacy_predecessor(legacy: legacy, rows: rows, publication: publication, context: context)
+          receipt ||= rows.insert(attributes.merge(state: 'pending', created_at: Time.now.utc.iso8601(3)))
+          error = publication_predecessor_error(head: head, rows: rows,
+                                                predecessor: publication[:predecessor_event_id], legacy: legacy)
+          return publication_failure(error: error) if error
+
+          accept_publication(content: content, tags: tags, options: options, connection: connection,
+                             rows: rows, receipt: receipt, head: head)
+        end
+
+        def acknowledge_publication(receipt:, rows:)
+          head = accepted_publication_head(rows: rows)
+          status = head[:event_id] == receipt[:event_id] ? :accepted : :superseded
+          { success: true, mode: :deduplicated, id: receipt[:knowledge_id], publication_status: status }
+        end
+
+        def import_legacy_predecessor(legacy:, rows:, publication:, context:)
+          return unless legacy && legacy[:projection][:event_id] == publication[:predecessor_event_id]
+
+          previous = legacy[:projection]
+          attributes = publication_receipt_attributes(
+            publication: previous.merge(predecessor_event_id: nil),
+            context:     context.merge(content_digest: previous[:content_digest])
+          )
+          id = rows.insert(attributes.merge(state: 'accepted', knowledge_id: legacy[:row][:id], accepted_sequence: 0,
+                                            created_at: Time.now.utc.iso8601(3)))
+          rows.first(id: id)
+        end
+
+        def publication_predecessor_error(head:, rows:, predecessor:, legacy:)
+          return :publication_predecessor_unavailable if predecessor && !rows.first(event_id: predecessor,
+                                                                                    state:    'accepted')
+          unless head ? head[:event_id] == predecessor : predecessor.nil? && legacy.nil?
+            return :publication_predecessor_mismatch
+          end
+
+          nil
+        end
+
+        def accept_publication(content:, tags:, options:, connection:, rows:, receipt:, head:) # rubocop:disable Metrics/AbcSize,Metrics/CyclomaticComplexity,Metrics/MethodLength,Metrics/ParameterLists
+          knowledge = Legion::Data::Model::Local::Apollo::Knowledge.on(database: connection)
+          if knowledge.first(content_hash: content_hash(content))
+            return publication_failure(error: :conflicting_publication)
+          end
+
+          row = build_ingest_row(content: content, raw_content: content, hash: content_hash(content),
+                                 tags: tags, **options)
+                .merge(embedding: nil, embedded_at: nil, expires_at: options[:expires_at] || compute_expires_at)
+          id = knowledge.insert(row)
+          sync_fts!(connection: connection, id: id, content: content, tags_json: row[:tags])
+          create_source_link(connection: connection, entry_id: id, opts: options, strict: true) if options[:source_uri]
+          receipt_id = receipt.is_a?(Integer) ? receipt : receipt[:id]
+          rows.where(id: receipt_id).update(state: 'accepted', knowledge_id: id,
+                                            accepted_sequence: head ? head[:accepted_sequence] + 1 : 0)
+          unless connection.equal?(local_db_connection) && local_db_usable?(connection)
+            raise Sequel::DatabaseConnectionError,
+                  'publication source changed'
+          end
+
+          { success: true, mode: :local, id: id, publication_status: :accepted }
+        end
+
+        def validate_source!(value:)
+          return if value.is_a?(String) && value.ascii_only? && value.match?(/\A[A-Za-z0-9][A-Za-z0-9_:.-]{0,127}\z/)
+
+          raise ArgumentError, 'invalid history source'
+        end
+
+        def valid_operation?(runner:, function:) # rubocop:disable Metrics/CyclomaticComplexity
+          runner.is_a?(String) && runner.ascii_only? && runner.bytesize <= 256 &&
+            runner.match?(/\A(?:::)?[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*\z/) &&
+            (function.is_a?(String) || function.is_a?(Symbol)) && function.to_s.ascii_only? &&
+            function.to_s.match?(/\A[A-Za-z_]\w{0,127}[?!]?\z/)
+        end
+
+        def valid_digest?(value:)
+          value.is_a?(String) && value.ascii_only? && value.match?(/\A[0-9a-f]{64}\z/)
+        end
+
+        def validate_history_query!(tags:, limit:, options:) # rubocop:disable Metrics/MethodLength,Metrics/AbcSize,Metrics/CyclomaticComplexity,Metrics/PerceivedComplexity
+          expected = { access_scope: 'private', latest: true, inferences: false, owner: :none }
+          raise ArgumentError, 'invalid history scope' unless options[:scope] == expected
+          raise ArgumentError, 'invalid history order' unless options[:order] == :id_desc
+          raise ArgumentError, 'invalid history limit' unless limit.is_a?(Integer) && limit.between?(1, 1000)
+
+          validate_source!(value: options[:source_agent])
+          validate_source!(value: options[:source_channel])
+          exclusions = options[:exclude_situations]
+          unless exclusions.is_a?(Array) && exclusions.uniq == exclusions && exclusions.all? do |situation|
+            next false unless situation.is_a?(String) && situation.ascii_only? && situation.bytesize <= 386
+
+            runner, function = situation.split('#', 2)
+            valid_operation?(runner: runner, function: function)
+          end
+            raise ArgumentError, 'invalid excluded situations'
+          end
+
+          scan = options[:scan_limit]
+          unless exclusions.empty? ? scan.nil? : scan.is_a?(Integer) && scan >= limit
+            raise ArgumentError, 'invalid history scan limit'
+          end
+          return if options[:publication_target].nil?
+
+          target = options[:publication_target]
+          unless target.is_a?(Hash) && target.keys.sort == %i[event_id function runner_class scope_sha256] &&
+                 valid_operation?(runner: target[:runner_class], function: target[:function]) &&
+                 valid_digest?(value: target[:scope_sha256]) && valid_digest?(value: target[:event_id]) &&
+                 tags == [] && limit == 1 && exclusions.empty? && scan.nil?
+            raise ArgumentError, 'invalid publication target'
+          end
+        end
+
+        def history_failure(error:)
+          { success: false, error: error, results: [], count: 0, complete: false }
+        end
+
+        def scoped_tag_query(tags:, limit:, options:) # rubocop:disable Metrics/AbcSize,Metrics/CyclomaticComplexity,Metrics/MethodLength,Metrics/PerceivedComplexity
+          connection = local_db_connection
+          return history_failure(error: :not_started) unless local_db_usable?(connection)
+
+          result = connection.transaction do
+            now = Time.now.utc.strftime('%Y-%m-%dT%H:%M:%S.%LZ')
+            normalized = Legion::Apollo::Helpers::TagNormalizer.normalize(tags: Array(tags))
+            rows = query_by_tags_via_sql(connection: connection, tags: normalized, limit: limit, history: options,
+                                         now: now)
+            if rows.any? { |row| Legion::Apollo::Helpers::GaiaState.protected_row?(row: row) }
+              next history_failure(error: :protected_history)
+            end
+
+            response = { success: true, results: rows, count: rows.size, complete: true }
+            if options[:publication_target]
+              publication_history(connection: connection, options: options,
+                                  response: response)
+            else
+              response
+            end
+          end
+          unless connection.equal?(local_db_connection) && local_db_usable?(connection)
+            return history_failure(error: :source_changed)
+          end
+
+          result
+        rescue Sequel::Error, IOError, SystemCallError => e
+          handle_exception(e, level: :warn, operation: :apollo_scoped_tag_query)
+          history_failure(error: :storage_error)
+        end
+
+        def history_rows(connection:, options:, now: nil)
+          rows = Legion::Data::Model::Local::Apollo::Knowledge.on(database: connection)
+          rows = rows.active(now: now) if now
+          rows.where(source_agent: options[:source_agent], source_channel: options[:source_channel],
+                     access_scope: 'private', is_latest: true, is_inference: false,
+                     identity_principal_id: nil, identity_id: nil, identity_canonical_name: nil)
+              .order(Sequel.desc(:id))
+        end
+
+        def select_history_rows(dataset:, limit:, options:)
+          rows = dataset.first(options[:scan_limit] || limit)
+          excluded = options[:exclude_situations]
+          unless excluded.empty?
+            rows = rows.reject do |row|
+              record = decode_history_content(content: row[:content])
+              record.is_a?(Hash) && excluded.include?(record[:situation])
+            end
+          end
+          rows.first(limit)
+        end
+
+        def decode_history_content(content:)
+          Legion::JSON.load(content)
+        rescue Legion::JSON::ParseError => e
+          handle_exception(e, level: :warn, operation: :apollo_decode_history_content)
+          nil
+        end
+
         def tag_query_result(connection:, tags:, limit:)
           tags = Legion::Apollo::Helpers::TagNormalizer.normalize(tags: Array(tags))
           results = query_by_tags_via_sql(connection: connection, tags: tags, limit: limit)
@@ -816,15 +1260,26 @@ module Legion
           { success: true, results: results, count: results.size }
         end
 
-        def query_by_tags_via_sql(connection:, tags:, limit:)
-          now = Time.now.utc.strftime('%Y-%m-%dT%H:%M:%S.%LZ')
-          rows = Legion::Data::Model::Local::Apollo::Knowledge.on(database: connection).active(now: now)
-          visible_tag_rows(dataset: rows.matching_tags(tags: tags), limit: limit)
+        def query_by_tags_via_sql(connection:, tags:, limit:, history: nil, now: nil) # rubocop:disable Metrics/MethodLength
+          now ||= Time.now.utc.strftime('%Y-%m-%dT%H:%M:%S.%LZ')
+          rows = if history
+                   history_rows(connection: connection, options: history, now: now)
+                 else
+                   Legion::Data::Model::Local::Apollo::Knowledge.on(database: connection).active(now: now)
+                 end
+          selected = rows.matching_tags(tags: tags)
+          return select_history_rows(dataset: selected, limit: limit, options: history) if history
+
+          visible_tag_rows(dataset: selected, limit: limit)
         rescue Sequel::DatabaseError => e
           raise unless local_db_usable?(connection)
 
-          failure = Legion::Apollo::Helpers::GaiaState::PrivateError.new(error_class: e.class.name)
-          handle_exception(failure, level: :warn, operation: :apollo_query_by_tags_via_sql)
+          handle_exception(e, level: :warn, operation: :apollo_query_by_tags_via_sql)
+          if history
+            return query_by_tags_via_ruby(connection: connection, tags: tags, limit: limit, history: history,
+                                          now: now)
+          end
+
           query_by_tags_via_ruby(connection: connection, tags: tags, limit: limit)
         end
 
@@ -833,15 +1288,21 @@ module Legion
           limit.nil? ? visible.to_a : visible.first(limit)
         end
 
-        def query_by_tags_via_ruby(connection:, tags:, limit:)
+        def query_by_tags_via_ruby(connection:, tags:, limit:, history: nil, now: nil) # rubocop:disable Metrics/AbcSize,Metrics/MethodLength
           raise Sequel::DatabaseConnectionError, 'local database unavailable' unless local_db_usable?(connection)
 
-          now = Time.now.utc.strftime('%Y-%m-%dT%H:%M:%S.%LZ')
-          candidates = Legion::Data::Model::Local::Apollo::Knowledge.on(database: connection).active(now: now)
+          now ||= Time.now.utc.strftime('%Y-%m-%dT%H:%M:%S.%LZ')
+          candidates = if history
+                         history_rows(connection: connection, options: history, now: now)
+                       else
+                         Legion::Data::Model::Local::Apollo::Knowledge.on(database: connection).active(now: now)
+                       end
           results = candidates.lazy.select do |row|
             row_tags = parse_tags(row[:tags])
             tags.all? { |tag| row_tags.include?(tag) }
           end
+          return select_history_rows(dataset: results, limit: limit, options: history) if history
+
           visible_tag_rows(dataset: results, limit: limit)
         end
 
@@ -900,13 +1361,15 @@ module Legion
           lengths = Legion::Settings[:apollo][:local][:summary_length]
           case tier
           when :l0
-            entry.slice(:id, :content_hash, :confidence, :tags, :source_channel, :is_inference, :is_latest).merge(
-              summary: entry[:summary_l0] || entry[:content]&.slice(0, lengths[:l0])
-            )
+            entry.slice(:id, :content_hash, :confidence, :tags, :source_agent, :source_channel, :knowledge_domain,
+                        :is_inference, :is_latest).merge(
+                          summary: entry[:summary_l0] || entry[:content]&.slice(0, lengths[:l0])
+                        )
           when :l1
-            entry.slice(:id, :content_hash, :confidence, :tags, :source_channel, :is_inference, :is_latest).merge(
-              summary: entry[:summary_l1] || entry[:content]&.slice(0, lengths[:l1])
-            )
+            entry.slice(:id, :content_hash, :confidence, :tags, :source_agent, :source_channel, :knowledge_domain,
+                        :is_inference, :is_latest).merge(
+                          summary: entry[:summary_l1] || entry[:content]&.slice(0, lengths[:l1])
+                        )
           else
             entry
           end
