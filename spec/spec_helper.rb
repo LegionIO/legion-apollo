@@ -1,5 +1,8 @@
 # frozen_string_literal: true
 
+# Keep examples independent of the host DNS bootstrap cache.
+ENV['LEGION_DNS_BOOTSTRAP'] = 'false'
+
 require 'simplecov'
 SimpleCov.start do
   add_filter '/spec/'

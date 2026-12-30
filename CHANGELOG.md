@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.19] - 2026-12-30
+
+### Changed
+- Share native source-metadata normalization between local/global results and normalize local entries individually without changing result fields.
+- Verify the published local schema upgrades through public Apollo startup with the existing published Data migration registrar.
+- Keep repository specs independent of the host DNS bootstrap cache during concurrent test runs.
+
 ## [0.5.18] - 2026-12-30
 
 ### Added

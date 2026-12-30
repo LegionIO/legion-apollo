@@ -278,7 +278,7 @@ limit: 1)).to include(error: :protected_history, results: [], complete: false)
     expect(receipts.count).to eq(0)
   end
 
-  it 'upgrades an old selected store and reopens the migration-preserving rollback schema through Data startup' do
+  it 'upgrades the published store through public Apollo startup and reopens its migrated schema' do
     saved = nil
     previous = nil
     adapter = Legion::Data::Local
@@ -286,7 +286,7 @@ limit: 1)).to include(error: :protected_history, results: [], complete: false)
     selected_path = File.join(directory, 'selected.sqlite')
     previous = Sequel.sqlite(selected_path)
     Sequel::TimestampMigrator.new(previous, Legion::Apollo::Local::MIGRATION_PATH,
-                                  table: :schema_migrations_apollo_local, target: 7).run
+                                  table: :schema_migrations_apollo_local, target: 6).run
     old_rows = Legion::Data::Model::Local::Apollo::Knowledge.on(database: previous)
     old_rows.insert(content: 'legacy ordinary source', raw_content: 'original bytes',
                     content_hash: 'legacy-source', tags: '[]',
@@ -296,14 +296,17 @@ limit: 1)).to include(error: :protected_history, results: [], complete: false)
     index = Legion::Data::Model::Local::Apollo::KnowledgeFts.on(database: previous)
     index.insert(rowid: legacy[:id], content: legacy[:content], tags: legacy[:tags])
     previous.disconnect
-    Legion::Apollo::Local.shutdown
+    Legion::Apollo.shutdown
     adapter.reset!
     allow(adapter).to receive(:connected?).and_call_original
     allow(adapter).to receive(:connection).and_call_original
     allow(adapter).to receive(:register_migrations).and_call_original
     Legion::Settings.merge_settings(:data, Legion::Data::Settings.default)
     adapter.setup(database: selected_path)
-    expect(Legion::Apollo::Local.start).to be true
+    Legion::Apollo.start
+    expect(Legion::Apollo::Local.started?).to be true
+    expect(adapter.registered_migrations).to include(apollo_local: Legion::Apollo::Local::MIGRATION_PATH)
+    expect(Legion::Data::Model::Local::Apollo::PublicationReceipt.on(database: adapter.connection).count).to eq(0)
     migrated = Legion::Data::Model::Local::Apollo::Knowledge.on(database: adapter.connection)
     expect(migrated.first).to eq(legacy)
     args = event(number: 1)
@@ -311,18 +314,19 @@ limit: 1)).to include(error: :protected_history, results: [], complete: false)
     expect(accepted).to include(publication_status: :accepted)
     expect(Legion::Apollo::Local.ingest(content:      'ordinary new source',
                                         source_agent: 'éditeur-é')).to include(success: true)
-    Legion::Apollo::Local.shutdown
+    Legion::Apollo.shutdown
     adapter.shutdown
     # A compatible behavior rollback retains these exact forward migration files.
     adapter.setup(database: selected_path)
-    expect(Legion::Apollo::Local.start).to be true
+    Legion::Apollo.start
+    expect(Legion::Apollo::Local.started?).to be true
     expect(Legion::Apollo::Local.ingest(**args)).to include(mode: :deduplicated, id: accepted[:id])
     expect(Legion::Apollo::Local.query(text: 'ordinary new source')[:count]).to eq(1)
-    result = Legion::Apollo::Local.query(text: 'legacy')
-    expect(result[:results].first).to include(content:     'legacy ordinary source',
+    result = Legion::Apollo.query(text: 'legacy', scope: :local)
+    expect(result[:entries].first).to include(content:     'legacy ordinary source',
                                               raw_content: 'original bytes')
   ensure
-    Legion::Apollo::Local.shutdown
+    Legion::Apollo.shutdown
     if adapter && saved
       adapter.shutdown
       adapter.instance_variables.each { |name| adapter.remove_instance_variable(name) }

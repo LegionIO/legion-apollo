@@ -341,18 +341,19 @@ module Legion
         payload.merge(text: normalized_text, query: normalized_text)
       end
 
-      def normalize_local_entries(entries) # rubocop:disable Metrics/AbcSize,Metrics/MethodLength
-        entries.map do |e|
-          content = e[:content] || e[:summary]
-          hash = e[:content_hash] || Digest::MD5.hexdigest(content.to_s.strip.downcase.gsub(/\s+/, ' '))
-          entry = { id: e[:id], content: content, raw_content: e[:raw_content] || content, content_hash: hash,
-                    confidence: e[:confidence] || Legion::Settings[:apollo][:confidence][:missing],
-                    content_type: 'fact', tags: normalize_local_entry_tags(e), source: :local,
-                    valid_from: e[:valid_from], valid_to: e[:valid_to] }
-          entry.merge!(e.slice(:source_agent, :knowledge_domain, :source_context, :source_provider, :source_channel))
-          entry[:summary] = e[:summary] if e.key?(:summary)
-          entry
-        end
+      def normalize_local_entries(entries)
+        entries.map { |entry| normalize_local_entry(entry) }
+      end
+
+      def normalize_local_entry(entry) # rubocop:disable Metrics/AbcSize
+        content = entry[:content] || entry[:summary]
+        hash = entry[:content_hash] || Digest::MD5.hexdigest(content.to_s.strip.downcase.gsub(/\s+/, ' '))
+        normalized = { id: entry[:id], content: content, raw_content: entry[:raw_content] || content,
+                       content_hash: hash,
+                       confidence: entry[:confidence] || Legion::Settings[:apollo][:confidence][:missing],
+                       content_type: 'fact', tags: normalize_local_entry_tags(entry), source: :local,
+                       valid_from: entry[:valid_from], valid_to: entry[:valid_to] }
+        normalized.merge(normalized_source_metadata(entry)).merge(entry.slice(:summary))
       end
 
       def normalize_local_entry_tags(entry)
@@ -375,7 +376,11 @@ module Legion
           confidence: entry[:confidence] || Legion::Settings[:apollo][:confidence][:missing],
           content_type: entry[:content_type] || 'fact', tags: Array(entry[:tags]), source: :global,
           valid_from: entry[:valid_from], valid_to: entry[:valid_to] }
-          .merge(entry.slice(:source_agent, :knowledge_domain, :source_context, :source_provider, :source_channel))
+          .merge(normalized_source_metadata(entry))
+      end
+
+      def normalized_source_metadata(entry)
+        entry.slice(:source_agent, :knowledge_domain, :source_context, :source_provider, :source_channel)
       end
 
       def normalized_raw_content(entry)
