@@ -279,7 +279,6 @@ limit: 1)).to include(error: :protected_history, results: [], complete: false)
   end
 
   it 'upgrades an old selected store and reopens the migration-preserving rollback schema through Data startup' do
-    adapter = nil
     saved = nil
     previous = nil
     adapter = Legion::Data::Local
