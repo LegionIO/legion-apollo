@@ -381,6 +381,7 @@ limit: 1)).to include(error: :protected_history, results: [], complete: false)
     [args.merge(scope: :all), args.merge(access_scope: 'global'), args.merge(is_inference: true),
      args.merge(identity_id: 1), args.merge(content: args[:content].delete_prefix('{')),
      args.merge(publication: false),
+     args.merge(tags: Array.new(Legion::Apollo::Settings::MAX_TAGS) { |index| "tag#{index}" } + ['gaia_private']),
      args.merge(publication: args[:publication].except(:predecessor_event_id))].each do |invalid|
       expect { Legion::Apollo::Local.ingest(**invalid) }.to raise_error(ArgumentError)
     end

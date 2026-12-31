@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.5.21] - 2026-12-31
+
+### Fixed
+- Validate reserved publication tags before normalization can discard tags beyond the configured limit, preserving existing local writer controls.
+
 ## [0.5.20] - 2026-12-30
 
 ### Changed

@@ -2,7 +2,7 @@
 
 Apollo is the LegionIO knowledge client. It gives extensions one API for writing, retrieving, and merging knowledge across the global Apollo service and the node-local SQLite store.
 
-**Version**: 0.5.20
+**Version**: 0.5.21
 
 Add `gem 'legion-apollo'` to your Gemfile and run `bundle install`. The client uses `legion-settings` 1.4.5 or later. Start the optional adapters you need before the first request. The local store uses `legion-data` 1.11.12 or later. Remote publication uses `legion-transport` 1.4.32 or later.
 

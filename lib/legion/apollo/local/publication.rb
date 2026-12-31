@@ -15,8 +15,9 @@ module Legion
         def initialize(content:, tags:, options:, publication:, **)
           @event = Legion::Apollo::Local::PublicationEvent.new(content: content, options: options,
                                                                publication: publication)
+          raise ArgumentError, 'protected publication' if Legion::Apollo::Helpers::GaiaState.reserved_tags?(tags: tags)
+
           @tags = Legion::Apollo::Helpers::TagNormalizer.normalize(tags: Array(tags))
-          raise ArgumentError, 'protected publication' if Legion::Apollo::Helpers::GaiaState.reserved_tags?(tags: @tags)
           return unless Legion::Apollo::Local.started?
 
           bind_store
