@@ -78,4 +78,11 @@ RSpec.describe 'Apollo::Local source linkage' do
     link = Legion::Data::Model::Local::Apollo::SourceLink.on(database: db).where(entry_id: result[:id]).first
     expect(link[:relevance_score]).to eq(1.0)
   end
+  it 'keeps ordinary source metadata best effort without masking the stored knowledge' do
+    allow(Legion::Data::Model::Local::Apollo::SourceLink).to receive(:on).and_raise(Sequel::DatabaseError,
+                                                                                    'source unavailable')
+    result = Legion::Apollo::Local.ingest(content: 'ordinary source failure', source_uri: 'fixture://source')
+    expect(result).to include(success: true, mode: :local)
+    expect(Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).count).to eq(1)
+  end
 end

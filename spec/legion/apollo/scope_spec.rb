@@ -22,6 +22,20 @@ results: [{ id: 1, content: 'local fact', content_hash: 'abc', confidence: 0.8, 
         expect(result[:entries].first[:content]).to eq('local fact')
       end
 
+      it 'preserves native Unicode publishers and ordinary RAG filters through the public local query' do
+        allow(Legion::Apollo::Local).to receive(:query).and_return(
+          success: true, results: [{ id: 1, content: 'local fact', source_agent: 'auteur-é',
+                                    knowledge_domain: 'reference',
+                                    source_channel: 'documents', confidence: 0.8, tags: '[]' }]
+        )
+        result = described_class.retrieve(text: 'test', scope: :local, domain: 'reference', tag_match: :all,
+                                          exclude_source_agents: ['excluded'])
+        expect(result[:entries].first).to include(id: 1, content: 'local fact', source_agent: 'auteur-é',
+                                                  knowledge_domain: 'reference', source_channel: 'documents')
+        expect(Legion::Apollo::Local).to have_received(:query).with(hash_including(domain: 'reference', tag_match: :all,
+                                                                                   exclude_source_agents: ['excluded']))
+      end
+
       it 'normalizes query tags before delegating to Local' do
         described_class.query(text: 'test', tags: ['Team Bond'], scope: :local)
 
@@ -96,6 +110,20 @@ results: [{ id: 1, content: 'local fact', content_hash: 'abc', confidence: 0.8, 
         Legion::Settings[:apollo][:confidence][:missing] = 0.95
         result = described_class.query(text: 'test', scope: :all)
         expect(result[:entries].map { |entry| entry[:confidence] }).to eq([0.95, 0.95])
+      end
+
+      it 'retains the actual winning source fields without inventing metadata for old entries' do
+        global_entry.merge!(source_agent: 'éditeur-é', knowledge_domain: 'reference', source_provider: 'original',
+                            source_channel: 'documents', source_context: { document: 'original-id' })
+        result = described_class.retrieve(text: 'test', scope: :all, domain: 'reference', tag_match: :all,
+                                          exclude_source_agents: ['excluded'])
+        expect(result[:entries].first).to include(global_entry.slice(:source_agent, :knowledge_domain, :source_context,
+                                                                     :source_provider, :source_channel))
+        expect(result[:entries].last).not_to have_key(:source_agent)
+        expect(result[:entries].map { |entry| entry[:id] }).to eq([10, 21])
+        expect(result[:entries].first).to include(valid_from: nil, valid_to: nil)
+        expect(Legion::Apollo::Local).to have_received(:query).with(hash_including(domain: 'reference', tag_match: :all,
+                                                                                   exclude_source_agents: ['excluded']))
       end
 
       it 'ranks entries by confidence descending' do

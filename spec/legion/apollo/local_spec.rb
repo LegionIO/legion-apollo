@@ -378,7 +378,8 @@ RSpec.describe Legion::Apollo::Local do
       create_result = described_class.upsert(content: 'initial state', tags: tags, source_channel: 'gaia')
       row_id = create_result[:id]
 
-      allow(described_class).to receive(:sync_fts!).and_raise(Sequel::DatabaseError, 'fts rebuild failure')
+      allow(Legion::Data::Model::Local::Apollo::KnowledgeFts).to receive(:on).and_raise(Sequel::DatabaseError,
+                                                                                        'fts rebuild failure')
 
       result = described_class.upsert(content: 'updated state', tags: tags, source_channel: 'gaia')
 

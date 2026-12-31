@@ -2,7 +2,7 @@
 
 Apollo is the LegionIO knowledge client. It gives extensions one API for writing, retrieving, and merging knowledge across the global Apollo service and the node-local SQLite store.
 
-**Version**: 0.5.15
+**Version**: 0.5.21
 
 Add `gem 'legion-apollo'` to your Gemfile and run `bundle install`. The client uses `legion-settings` 1.4.5 or later. Start the optional adapters you need before the first request. The local store uses `legion-data` 1.11.12 or later. Remote publication uses `legion-transport` 1.4.32 or later.
 
@@ -57,7 +57,17 @@ The writeback publisher uses `legion.apollo.writeback.store` for a vectorized do
 
 ## Local Store
 
-`Legion::Apollo.start` starts the local store when `Legion::Data::Local` is connected and both `apollo.enabled` and `apollo.local.enabled` are true. In a standalone process, require `legion/data/local` and call `Legion::Data::Local.setup(database: path)` first. Apollo registers its migrations before loading the `Legion::Data::Model::Local::Apollo` models. After replacing the SQLite connection, call `Legion::Apollo::Local.start` again before querying or writing.
+`Legion::Apollo.start` starts the local store when `Legion::Data::Local` is connected and both `apollo.enabled` and `apollo.local.enabled` are true. In a standalone process, require `legion/data/local` and call `Legion::Data::Local.setup(database: path)` first.
+
+Core startup registers Apollo's library-owned migrations through `Legion::Data::Local.register_migrations(name: :apollo_local, path: ...)`. Data applies them to the selected store before Apollo loads its named models; extension discovery is not required. After replacing the SQLite connection, call `Legion::Apollo::Local.start` again before querying or writing.
+
+`Local` keeps the public lifecycle and delegates ingestion, retrieval, history and publication to focused owners. Table operations use the named `Legion::Data::Model::Local::Apollo` models under `lib/legion/data/models/local/apollo/`, with one model per file. The existing `legion/apollo/local/models` loader remains compatible. Each history/publication operation binds its datasets once; after a durable publication head exists, legacy checks inspect only newer knowledge IDs rather than decoding lifetime history again.
+
+Look for `action=gaia_llm_call source=legion-apollo operation=local api=embed` at the `INFO` log level. Apollo writes this marker immediately before asking the LLM to embed text. `input_bytes` measures the normalized text in bytes. Reusing an existing entry, saving a GAIA snapshot or skipping an unavailable provider produces no marker.
+
+Migration 007 adds an index for recent local entries with a source channel and agent.
+It lets the local task observer read a bounded history without scanning unrelated
+knowledge. Existing content, access scopes and expiration dates are unchanged.
 
 Features:
 - Content-hash dedup (MD5 of normalized content)
@@ -75,6 +85,29 @@ Local graph operations return `{ success: false, error: ... }` when the optional
 `Local.upsert` honors explicit `raw_content`, `valid_from`, and `valid_to` updates. Omitted validity bounds and distinct verbatim sources are preserved; derived raw content follows the updated indexed content. Explicit nil validity bounds clear the corresponding restriction.
 
 Public `query`/`retrieve` calls with `tier: :l0` or `tier: :l1` retain the local `summary` and expose it as `content` in both `scope: :local` and `scope: :all` results.
+
+### Source metadata and local history
+
+Queries preserve native `source_agent`, `knowledge_domain` and supplied source context/provider/channel fields when present. Store selection (`source: :local/:global`) does not identify the original publisher. Missing lineage remains unavailable. Local summaries preserve the source of their own bytes. Content-hash deduplication still retains the first stored occurrence, and promotion cannot certify all original occurrences or reconstruct richer lineage.
+
+An explicit `requesting_principal_id: 0` selects global-access rows only, matching the service contract; nil/system and nonzero ownership behavior remain supported.
+
+Local queries apply explicit `exclude_source_agents:` and `tag_match: :all` before ranking; omitted tag matching retains its any-tag behavior. Global queries retain native domain filtering. Local storage has no persisted domain, so its existing `domain:` compatibility behavior remains unchanged; source markers are not converted into invented domains. Native domain metadata is preserved whenever a backend actually supplies it.
+
+The in-process `Local.query_by_tags` also accepts a bounded source-history query:
+
+```ruby
+history = Legion::Apollo::Local.query_by_tags(
+  tags: [], limit: 100, source_agent: 'technical-observer', source_channel: 'task_outcome', order: :id_desc,
+  scope: { access_scope: 'private', latest: true, inferences: false, owner: :none }
+)
+```
+
+This explicit operation returns newest IDs, original rows and `complete: true` for its requested window. Unavailable, changed, protected or failed storage returns no partial rows and `complete: false`. Optional validated `exclude_situations:` requires `scan_limit:` and applies exclusions after bounding the newest eligible rows. Ordinary omitted/default/zero/nil tag limits keep their earlier behavior.
+
+Conditional technical publication is opt-in through `Local.ingest(publication: { event_id:, task_reference:, predecessor_event_id: }, scope: :local, ...)`. It requires private, unowned, non-inferred `task_outcome` content with matching source, operation, exact task reference and technical outcome. `task_reference` contains a positive integer `task_id`, bounded `attempt_id` and lowercase SHA-256 `scope_sha256`. Event/predecessor IDs are lowercase SHA-256 identifiers. Supply the predecessor observed with this same history query using `publication_target: { runner_class:, function:, scope_sha256:, event_id: }`, `tags: []` and `limit: 1`.
+
+Migration 008 keeps minimal pending/accepted commitments separate from expiring knowledge. Knowledge, FTS and acceptance commit together. Exact replay acknowledges the original row without renewal; a stale frozen predecessor remains unresolved and must be reconciled by its original event. This provides conditional publication, not task completion ordering or a durable Learning update. Missing/ambiguous legacy evidence or missing receipt schema refuses preparation. Rollback must use an additive compatible package retaining every applied migration and supported reader. Restore a compatible consumer first, then revert behavior while keeping the forward-compatible schema and receipts. The current Data migrator rejects applied migration files absent from an older package, so a direct downgrade to 0.5.17 or earlier after migration 008 is blocked. Never truncate the migration ledger or remove receipts to permit a downgrade. These APIs add no route, actor, model call or automatic activation.
 
 ### GAIA tracker storage
 

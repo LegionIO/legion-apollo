@@ -20,13 +20,14 @@ bundle exec rubocop
 - `lib/legion/apollo/messages/`
 - `lib/legion/apollo/helpers/`
 - `lib/legion/apollo/local/migrations/`
+- `lib/legion/data/models/local/apollo/` — named local models and bound dataset operations
 
 ## Guardrails
 
 - Keep routing semantics stable:
   `:global` for remote path, `:local` for local SQLite, `:all` for merged/deduped results.
 - Global store logic in this gem is client-side only; avoid embedding server-side Apollo DB behavior here.
-- `Apollo::Local` is the only DB-touching path and must remain guarded on `Data::Local` availability.
+- `Apollo::Local` owns local-store lifecycle; its SQLite operations use named `Legion::Data::Model::Local::Apollo` models and remain guarded on `Data::Local` availability.
 - Preserve content-hash dedup, confidence ranking, and local retention behavior.
 - Optional integrations (`legion-data`, `legion-transport`, `legion-llm`) must stay behind `defined?` guards.
 

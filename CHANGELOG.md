@@ -1,5 +1,55 @@
 # Changelog
 
+## [0.5.21] - 2026-12-31
+
+### Fixed
+- Validate reserved publication tags before normalization can discard tags beyond the configured limit, preserving existing local writer controls.
+
+## [0.5.20] - 2026-12-30
+
+### Changed
+- Replace the local-store monolith with focused owners and individual native Data model files, keeping supported public calls and migration history intact.
+- Share indexed knowledge/source persistence and remove the conditional source-write mode and connection-forwarding helpers.
+- Validate technical event shapes once with compiled identifier patterns and a positive native task ID; retain exact receipt replay and predecessor checks.
+- Inspect only knowledge newer than an accepted publication head after durable activation, avoiding repeated lifetime history decoding. Migration 009 indexes existing event-ID receipt lookups without rewriting history.
+- Use INFO for local embedding-attempt diagnostics and consolidate tag decoding without changing configured visibility controls or ordinary RAG results.
+
+### Fixed
+- Preserve existing comparison semantics for nonnumeric requesting principal IDs.
+
+## [0.5.19] - 2026-12-30
+
+### Changed
+- Share native source-metadata normalization between local/global results and normalize local entries individually without changing result fields.
+- Verify the published local schema upgrades through public Apollo startup with the existing published Data migration registrar.
+- Keep repository specs independent of the host DNS bootstrap cache during concurrent test runs.
+
+## [0.5.18] - 2026-12-30
+
+### Added
+- Opt-in bounded source history through local `query_by_tags`, with fixed scope validation, pre-exclusion scan limits and explicit completeness/refusal results.
+- Conditional local publication receipts with atomic predecessor checks, durable exact replay and retained pending conflicts; migration 008 adds minimal technical commitments.
+
+### Fixed
+- Preserve native publisher/source metadata through query normalization and local tier summaries without inferring missing lineage.
+- Honor explicit local source-exclusion and all-tag filters before ranking while preserving the existing local domain behavior.
+- Match the native global-only visibility contract for explicit requesting principal zero in local and merged queries.
+- Build the development SQLite adapter from source on Ruby 4.1 previews whose prebuilt native extension has an incompatible ABI; stable Ruby resolution is unchanged.
+- Preserve a local entry's original source agent when promoting it to the global receiver.
+
+## [0.5.17] - 2026-12-27
+
+### Changed
+- Remove the obsolete version and developer-specific parent path from the agent guide.
+
+## [0.5.16] - 2026-12-23
+
+### Added
+- Log each local embedding attempt with the normalized input size (current severity: `INFO`). GAIA snapshots and unavailable providers produce no call marker.
+
+### Fixed
+- Index local SQLite records by source channel, source agent and inference flag. Reading recent technical outcomes can now skip unrelated knowledge. Migration 007 adds only the index and can be rolled back without rewriting entries.
+
 ## [0.5.15] - 2026-12-18
 
 ### Added
